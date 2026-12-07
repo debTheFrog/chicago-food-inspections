@@ -6,7 +6,7 @@
 
 Este documento é o **pré-registro** do projeto. As regras foram escritas antes de qualquer taxa por grupo ser calculada. O código obedece ao documento: cada trecho do `R/02_limpar.R` que implementa uma decisão leva um comentário como `# D1 — ver notas/decisoes.md`. Mudar uma decisão é permitido, mas só com registro no "Histórico de mudanças".
 
-**Regra geral: marcar em vez de apagar.** O `02_limpar.R` cria colunas de marcação, e cada análise filtra o que precisa. Nenhuma linha válida é removida da base limpa, exceto as duplicatas (D4).
+**Regra geral: marcar em vez de apagar.** O `02_limpar.R` cria colunas de marcação, e cada análise filtra o que precisa. Nenhuma linha válida é removida da base limpa, exceto as 112 cópias exatas (D4).
 
 ---
 
@@ -17,7 +17,7 @@ Este documento é o **pré-registro** do projeto. As regras foram escritas antes
 | D1 Período | Colunas `periodo` e `dentro_janela` (01/07/2018 até o último mês completo); séries de volume usam 2010 em diante | definida |
 | D2 Denominador | Só inspeções conclusivas (Pass, Pass w/ Conditions, Fail) entram na taxa; as demais ficam marcadas | definida |
 | D3 Pass w/ Conditions | Desfecho principal: Fail × (Pass + PwC). Secundário: (Fail + PwC) × Pass | definida |
-| D4 Estabelecimento | Chave = licença limpa; métrica principal por inspeção; por estabelecimento = 1ª rotina do ano | definida |
+| D4 Estabelecimento | Chave = licença limpa; métrica principal por inspeção; por estabelecimento = 1ª rotina do ano; só cópias exatas são removidas | definida (revisada) |
 | D5 Agrupamentos | Tabelas de correspondência em CSV, por significado regulatório, nunca pela taxa | definida |
 | D6 Reinspeção ↔ Fail | Liga à última inspeção conclusiva anterior do mesmo estabelecimento, dentro de N dias | provisória: N definido no SQL |
 | D7 Violações vazias | Conclusiva sem texto = 0 violações; não conclusiva = NA; Fail sem violação fica marcado | definida |
@@ -25,15 +25,17 @@ Este documento é o **pré-registro** do projeto. As regras foram escritas antes
 | D9 População da métrica | Taxa principal só com inspeções de rotina; reclamação e licença à parte; reinspeção nunca em taxa agregada | definida |
 | D10 Incerteza | IC 95% por bootstrap por estabelecimento; efeitos em pontos percentuais; n mínimo de 100 | definida |
 
-**Números de referência nesta versão dos dados:**
+**Números de referência nesta versão dos dados** (o `02_limpar.R` deve reproduzi-los):
 
 | | Inspeções |
 |---|---|
-| Base completa | 318.177 |
-| Antes de 07/2018 | 172.879 (54%) |
-| Janela de análise (01/07/2018 a 31/10/2026) | 145.127 |
-| Conclusivas na janela | 121.754 (83,9%) |
-| Rotina conclusiva na janela (população da taxa principal) | 59.762 |
+| Base lida | 318.177 |
+| Cópias exatas removidas (D4) | 112 |
+| Base limpa | 318.065 |
+| Antes de 07/2018 | 172.783 (54%) |
+| Janela de análise (01/07/2018 a 31/10/2026) | 145.111 |
+| Conclusivas na janela | 121.749 (83,9%) |
+| Rotina conclusiva na janela (população da taxa principal) | 59.760 |
 
 ---
 
@@ -63,7 +65,7 @@ Este documento é o **pré-registro** do projeto. As regras foram escritas antes
 
 **Pandemia:** 2020 fica dentro da janela (15.123 inspeções, o menor volume da série) e é sinalizado nos gráficos. Como análise de sensibilidade, os resultados principais são refeitos excluindo 03/2020 a 06/2021.
 
-**Consequência:** 172.879 inspeções (54% da base) ficam marcadas como `pre_2018` e entram só nas séries de volume. As 171 inspeções do mês incompleto ficam fora de tudo. A janela tem 145.127 inspeções.
+**Consequência:** 172.783 inspeções da base limpa (54%) ficam marcadas como `pre_2018` e entram só nas séries de volume. As 171 inspeções do mês incompleto ficam fora de tudo. A janela tem 145.111 inspeções.
 
 **Implementação:** `R/02_limpar.R`, seção "D1". Colunas `periodo` ("pre_2018" / "pos_2018") e `dentro_janela` (TRUE se for pós-2018 e até `data_corte`).
 
@@ -86,7 +88,7 @@ Este documento é o **pré-registro** do projeto. As regras foram escritas antes
 - Desde 07/2018, 16,1% das inspeções não avaliaram condições sanitárias: Out of Business 7,4%, No Entry 6,3%, Not Ready 2,4%, e Business Not Located é residual. Nessas visitas, o fiscal não observou a cozinha. Contá-las como "não reprovação" (A) diluiria a taxa com visitas que não mediram nada.
 - Essas visitas são informação operacional valiosa ("quantas visitas encontraram o estabelecimento fechado?"). Apagá-las (C) perderia essa análise.
 
-**Consequência:** das 145.127 inspeções da janela, 121.754 são conclusivas. As outras 23.373 (16,1%) ficam fora de toda taxa de reprovação e continuam disponíveis para a análise operacional.
+**Consequência:** das 145.111 inspeções da janela, 121.749 são conclusivas. As outras 23.362 (16,1%) ficam fora de toda taxa de reprovação e continuam disponíveis para a análise operacional.
 
 **Implementação:** `R/02_limpar.R`, seção "D2". Colunas `resultado` (categoria padronizada) e `avaliou_condicoes` (TRUE se Pass, Pass w/ Conditions ou Fail).
 
@@ -146,11 +148,14 @@ Este documento é o **pré-registro** do projeto. As regras foram escritas antes
 **Regras de limpeza:**
 - Licença vazia ou "0" → `estab_id` = NA. Essas 859 linhas (19 vazias e 840 com "0") entram nas taxas por inspeção e ficam fora das análises por estabelecimento (persistência, transições, reinspeção).
 - Licença com mais de um endereço → mantém a licença como chave e marca `licenca_multi_endereco = TRUE`. Sensibilidade: as análises por estabelecimento são refeitas sem elas.
-- **Duplicatas:** mesma licença + mesma data + mesmo tipo de inspeção + mesmo resultado, com `inspection_id` diferentes, contadas só entre licenças válidas. Fica um registro por grupo: o que tem texto de violações; em empate, o de menor `inspection_id`. É a mesma definição usada no inventário: 364 grupos, 798 linhas excedentes.
+- **Cópias exatas:** linhas com todas as colunas iguais, exceto o `inspection_id`, são a mesma inspeção registrada mais de uma vez. Fica a de menor `inspection_id`, comparado como número, e as demais são removidas. São 102 grupos e 112 linhas excedentes (60 delas Out of Business; só 16 no pós-07/2018).
+- **Possíveis duplicatas:** depois da remoção, linhas com licença válida que ainda repetem licença + data + tipo de inspeção + resultado ficam marcadas com `possivel_duplicata = TRUE`, e não são removidas. São 977 linhas em 285 grupos (128 na janela). Sensibilidade: as análises por estabelecimento são refeitas sem elas.
 
-**Consequência:** 798 linhas removidas, as únicas remoções do projeto. Cerca de 0,7% das licenças ficam marcadas como multiendereço. Na janela, 153 das 59.762 inspeções de rotina conclusivas não têm licença válida e ficam fora da unidade C.
+**Por que a regra de duplicatas foi revisada:** a definição original (licença + data + tipo + resultado) removeria 798 linhas, mas a maioria não é duplicada. Dos 364 grupos, 133 têm mais de um nome ou endereço e 139 têm dois ou mais textos de violação diferentes. O caso extremo é a licença 1354323 em 07/06/2010: 57 inspeções Canvass/Pass com 42 textos de violação distintos, ou seja, vários pontos inspecionados sob a mesma licença. Remover essas linhas apagaria inspeções reais. Só a cópia exata é certamente redundante; o resto é ambíguo e, pela regra geral, fica marcado.
 
-**Implementação:** `R/02_limpar.R`, seção "D4". Colunas `estab_id` e `licenca_multi_endereco`; remoção das duplicatas, com a contagem registrada no funil.
+**Consequência:** 112 linhas removidas, as únicas remoções do projeto. 977 linhas marcadas como possível duplicata. Cerca de 0,7% das licenças ficam marcadas como multiendereço. Na janela, 153 das 59.760 inspeções de rotina conclusivas não têm licença válida e ficam fora da unidade C.
+
+**Implementação:** `R/02_limpar.R`, seção "D4". Remoção das cópias exatas logo depois da conversão de tipos, com a contagem registrada no funil; colunas `estab_id`, `licenca_multi_endereco` e `possivel_duplicata`.
 
 ---
 
@@ -205,7 +210,7 @@ A ordem importa: "Canvass Re-Inspection" é reinspeção, não rotina.
 
 Na revisão do mapa, seis valores de uma ou poucas linhas que as regras classificavam mal foram corrigidos pelo significado: CANVAS → Rotina; "CANVASS RE INSPECTION OF CLOSE UP" (com espaço) → Reinspeção; SFP e "SFP RECENTLY INSPECTED" (SFP = Suspected Food Poisoning), "FIRE/COMPLAIN" e "TWO PEOPLE ATE AND GOT SICK." → Reclamação. Os 604 "LICENSE-TASK FORCE" ficam em Licença, como manda a regra 5. No `02_limpar.R`, `suspeita_intoxicacao` marca tanto "FOOD POISONING" quanto "SFP".
 
-Distribuição das 121.754 inspeções conclusivas da janela: Rotina 59.762 (49,1%), Reinspeção 28.323 (23,3%), Licença 16.816 (13,8%), Reclamação 16.546 (13,6%), Outros 307 (0,3%).
+Distribuição das 121.749 inspeções conclusivas da janela, na base limpa: Rotina 59.760 (49,1%), Reinspeção 28.322 (23,3%), Licença 16.814 (13,8%), Reclamação 16.546 (13,6%), Outros 307 (0,3%).
 
 ### Risco
 
@@ -297,7 +302,7 @@ Risk 1 → Alto; Risk 2 → Médio; Risk 3 → Baixo; "All" (90 linhas) e vazio 
 
 Misturar os tipos (A) faria comparações como "restaurante × mercado" refletirem quem recebe mais reclamações. B descartaria informação útil: a diferença entre rotina e reclamação é, em si, um resultado operacional.
 
-**Consequência:** a taxa principal deixa de ser os 22,7% do inventário, que misturam todos os tipos. A população da métrica principal tem 59.762 inspeções de rotina conclusivas na janela, 49,1% das 121.754 conclusivas. Isso é suficiente para todas as comparações pré-especificadas da D10.
+**Consequência:** a taxa principal deixa de ser os 22,7% do inventário, que misturam todos os tipos. A população da métrica principal tem 59.760 inspeções de rotina conclusivas na janela, 49,1% das 121.749 conclusivas. Isso é suficiente para todas as comparações pré-especificadas da D10.
 
 **Implementação:** nas análises, `filter(dentro_janela, avaliou_condicoes, tipo_inspecao == "Rotina")` para a métrica principal.
 
@@ -325,10 +330,11 @@ Todas são contagens descritivas e não calculam nenhuma taxa por grupo, então 
 
 | # | O que foi contado | Resultado | Alimenta |
 |---|---|---|---|
-| 1 | Inspeções conclusivas na janela, por tipo de inspeção agrupado | Rotina 59.762; Reinspeção 28.323; Licença 16.816; Reclamação 16.546; Outros 307 | D5, D9 |
+| 1 | Inspeções conclusivas na janela, por tipo de inspeção agrupado | Rotina 59.762; Reinspeção 28.323; Licença 16.816; Reclamação 16.546; Outros 307 (antes da remoção das cópias exatas) | D5, D9 |
 | 2 | Valores de `facility_type` que cobrem 95% das inspeções | 10 (9 tipos reais + vazio) | D5 |
 | 3 | Linhas com risco "All" ou vazio | 90 + 89 | D5 |
-| 4 | Definição que gerou as 798 duplicatas | licença + data + tipo + resultado, só entre licenças válidas | D4 |
+| 4 | Definição que gerou as 798 duplicatas | licença + data + tipo + resultado, só entre licenças válidas; revisada em 07/12/2026 (ver D4) | D4 |
+| 9 | Conteúdo dos grupos de duplicatas da definição original | só 112 linhas são cópias exatas; 133 grupos têm mais de um nome ou endereço e 139 têm textos de violação diferentes | D4 |
 | 5 | Linhas sem licença utilizável | 859 (19 vazias + 840 "0") | D4 |
 | 6 | `violations` vazio entre Pass e entre Fail, pós-2018 | 29,8% × 2,6% | D7 |
 | 7 | Período a que se referem os 16,1% (não conclusivas) e os 21,1% (PwC) | pós-07/2018 | D2, D3 |
@@ -350,3 +356,4 @@ Todas são contagens descritivas e não calculam nenhuma taxa por grupo, então 
 |---|---|---|---|
 | 07/12/2026 | todas | Versão 1.0 fechada | Verificações 1 a 7 concluídas; a 8 foi adiada para a fase espacial |
 | 07/12/2026 | D5 | Mapas de agrupamento revisados; regras da revisão manual registradas na D5 | Os grupos não mudaram. A revisão resolveu tipos combinados, grafias erradas e coincidências de palavra. A distribuição das conclusivas da janela por tipo de inspeção não se alterou. |
+| 07/12/2026 | D4 | Remoção restrita às 112 cópias exatas; os demais grupos da regra original (licença + data + tipo + resultado) passam a ser marcados com `possivel_duplicata`. Números de referência atualizados para a base limpa. | Ao preparar o 02, a verificação 9 mostrou que a regra original removeria 798 linhas, a maioria de inspeções distintas (nomes, endereços ou violações diferentes). Mudança motivada pela qualidade do dado; nenhuma taxa foi calculada. |
