@@ -1,8 +1,8 @@
 # =============================================================
 # 01_ler.R
 # Objetivo: localizar o CSV bruto mais recente, ler todas as
-#           colunas como texto, padronizar os nomes e salvar
-#           em .rds. Não converte tipos nem limpa dados
+#           colunas como texto e salvar em .rds. Não renomeia
+#           colunas, não converte tipos nem limpa dados
 #           (isso é tarefa do 02_limpar.R).
 # Entrada:  dados/brutos/food_inspections_AAAA-MM-DD.csv
 #           (o mais recente)
@@ -13,9 +13,7 @@
 
 # ---- 1. Pacotes -----------------------------------------------
 library(readr)
-library(janitor)
 library(stringr)
-
 # ---- 2. Localizar o arquivo mais recente ----------------------
 arquivos <- list.files(
   path       = "dados/brutos",
