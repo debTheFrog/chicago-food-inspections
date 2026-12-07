@@ -57,7 +57,7 @@ dim(inspecoes)
 glimpse(inspecoes)
 ```
 
-> **Achado:**
+> **Achado:** a base tem 318.177 linhas e 17 colunas, todas lidas como texto. A data vem no formato mês/dia/ano (`03/14/2012`), latitude e longitude usam ponto decimal, e `location` só repete as duas coordenadas entre parênteses. O `02_limpar.R` precisa converter data e coordenadas, e `location` pode ser descartada por ser redundante.
 
 # Bloco 2 — Faltantes
 
@@ -103,7 +103,30 @@ inspecoes %>%
   arrange(desc(n))
 ```
 
-> **Achado:** (→ D7)
+O mesmo vazio, separado antes e depois da mudança de 07/2018, só nas inspeções que de fato avaliaram o estabelecimento:
+
+```{r}
+#| label: violations-vazio-periodo
+
+inspecoes %>%
+  filter(results %in% c("Pass", "Pass w/ Conditions", "Fail")) %>%
+  mutate(
+    periodo   = if_else(mdy(inspection_date) < as.Date("2018-07-01"),
+                        "antes de 07/2018", "a partir de 07/2018"),
+    sem_texto = is.na(violations)
+  ) %>%
+  group_by(results, periodo) %>%
+  summarise(
+    n         = n(),
+    n_vazio   = sum(sem_texto),
+    pct_vazio = pct(mean(sem_texto)),
+    .groups   = "drop"
+  )
+```
+
+> **Achado:** só `violations` tem falta relevante: 89.867 linhas vazias (28,2%). As demais colunas estão quase completas: `facility_type` 1,7% (5.361), `aka_name` 0,8%, coordenadas 0,3% (1.064) e o resto abaixo de 0,1%. Não sobrou nenhum texto em branco além dos `NA`.
+>
+> O vazio em `violations` depende do resultado. Ele aparece em praticamente 100% de Out of Business, No Entry, Not Ready e Business Not Located, ou seja, quando a inspeção não chegou a acontecer. Entre as inspeções realizadas, está vazio em 24,9% dos Pass, 6% dos Fail e 2% dos Pass w/ Conditions. A leitura mais provável é que vazio signifique "nenhuma violação registrada": isso é coerente para um Pass, mas 3.660 Fail sem nenhuma violação descrita são uma inconsistência. A partir de 07/2018, o Fail vazio cai para 2,6% (715 inspeções), enquanto o Pass vazio sobe de 21,9% para 29,8%. **→ D7:** a evidência favorece tratar vazio como "zero violações" nas inspeções realizadas; falta decidir o que fazer com os Fail sem violação.
 
 # Bloco 3 — Datas e período
 
@@ -157,7 +180,26 @@ Os últimos meses mostram se o mês mais recente está incompleto:
 tail(por_mes, 4)
 ```
 
-> **Achado:** (→ D1)
+Volume mensal típico de cada ano, e os meses ao redor da mudança de 07/2018:
+
+```{r}
+#| label: meses-referencia
+
+por_mes %>%
+  group_by(ano = year(mes)) %>%
+  summarise(
+    mediana_mensal = median(n),
+    menor_mes      = min(n),
+    maior_mes      = max(n)
+  )
+
+por_mes %>%
+  filter(mes >= as.Date("2018-05-01"), mes <= as.Date("2018-08-01"))
+```
+
+> **Achado:** todas as datas foram convertidas sem falha, de 04/01/2010 a 06/11/2026. O volume anual ficou entre 18 e 23 mil inspeções até 2017. Caiu em 2018 (17.191), chegou ao mínimo em 2020 (15.123, com meses de pouco mais de 1.000 inspeções, contra mediana mensal de 1.600 em 2019) e voltou a cerca de 19 mil em 2024 e 2025. Em julho de 2018, mês da mudança de procedimentos, houve uma queda pontual (1.207, contra 1.589 em junho).
+>
+> O mês mais recente está incompleto: novembro de 2026 tem só 171 inspeções. Outubro (1.062) parece completo, mas pode ainda receber registros atrasados. **→ D1:** o fim da janela não pode ser uma data digitada: precisa ser calculado como o último mês completo. A queda de 2020 cai dentro de qualquer janela que comece em 2018 e precisa ser sinalizada nas séries temporais.
 
 # Bloco 4 — Variáveis categóricas
 
@@ -194,6 +236,35 @@ tibble(
 inspecoes %>%
   count(results, sort = TRUE) %>%
   mutate(pct = pct(n / n_total))
+```
+
+Resultados antes e depois da mudança de 07/2018:
+
+```{r}
+#| label: results-periodo
+
+inspecoes %>%
+  mutate(periodo = if_else(data < as.Date("2018-07-01"),
+                           "antes de 07/2018", "a partir de 07/2018")) %>%
+  count(periodo, results) %>%
+  group_by(periodo) %>%
+  mutate(pct = pct(n / sum(n))) %>%
+  ungroup()
+```
+
+Taxa de reprovação a partir de 07/2018, com e sem Pass w/ Conditions no denominador:
+
+```{r}
+#| label: taxa-reprovacao
+
+inspecoes %>%
+  filter(data >= as.Date("2018-07-01")) %>%
+  summarise(
+    taxa_pwc_como_aprovado = pct(sum(results == "Fail") /
+                                   sum(results %in% c("Pass", "Pass w/ Conditions", "Fail"))),
+    taxa_sem_pwc           = pct(sum(results == "Fail") /
+                                   sum(results %in% c("Pass", "Fail")))
+  )
 ```
 
 ## Risco
@@ -255,7 +326,8 @@ tipos_principais <- inspecoes %>%
 inspecoes %>%
   filter(inspection_type %in% tipos_principais) %>%
   count(inspection_type, results) %>%
-  pivot_wider(names_from = results, values_from = n, values_fill = 0)
+  pivot_wider(names_from = results, values_from = n, values_fill = 0) %>%
+  mutate(taxa_reprovacao = pct(Fail / (Pass + `Pass w/ Conditions` + Fail)))
 ```
 
 "Chicago" fora de Illinois, ou estado vazio:
@@ -284,7 +356,13 @@ inspecoes %>%
   pivot_wider(names_from = risk, values_from = n, values_fill = 0)
 ```
 
-> **Achado:** (→ D2, D3, D5, D8)
+> **Achado — resultados (D2, D3):** `results` é limpo, com 7 categorias fixas. Desde 07/2018, 16,1% das inspeções não avaliaram condições sanitárias (Out of Business 7,4%, No Entry 6,3%, Not Ready 2,4%). Nesse período, a taxa de reprovação é 22,7% se Pass w/ Conditions contar como aprovado, e 30,3% se for excluído do denominador. Pass w/ Conditions passou de 9,6% das inspeções antes de 07/2018 para 21,1% depois, e isso impede comparar taxas entre os dois períodos.
+>
+> **Achado — agrupamentos (D5):** `inspection_type` tem 111 grafias (99 ignorando maiúsculas e espaços), mas 7 valores cobrem 95% das linhas. `facility_type` tem 528 grafias (473 normalizadas), e 10 valores cobrem 95%, sendo um deles o vazio (5.361 linhas): na prática, 9 tipos reais mais "sem tipo". Restaurant (67,9%), Grocery Store (12,0%) e School (6,2%) concentram 86%. `risk` tem os 3 níveis esperados, mais 90 linhas com "All" e 89 vazias.
+>
+> **Achado — local (D8):** 316.854 linhas têm `city` escrito exatamente "CHICAGO". Há mais de dez variações de grafia (Chicago, chicago, CCHICAGO, CHICAGOO, 312CHICAGO...), 185 cidades vazias e cidades vizinhas (Schaumburg, Evanston). Só 50 linhas de Chicago têm estado diferente de IL (49 vazias e 1 "IN"). O campo `city` não é confiável para filtrar; o bloco 6 mostra que as coordenadas são um critério melhor.
+>
+> **Achado — cruzamentos (D5):** as combinações são coerentes. Out of Business aparece quase só em Canvass (25.597 de 26.008), e Not Ready quase só em License (4.411 de 4.659), quando o estabelecimento ainda não está pronto para abrir. A taxa de reprovação varia muito por tipo: 35,2% em Complaint, 33,9% em License, 22,6% em Canvass e de 8,8% a 11,5% nas reinspeções. Os tipos de inspeção não podem ser misturados numa taxa única sem controle. O risco não é fixo por tipo de estabelecimento: Grocery Store se divide quase igualmente entre os 3 níveis, e 17% dos restaurantes são Risk 2. O risco é atribuído a cada estabelecimento.
 
 # Bloco 5 — Identificadores
 
@@ -358,7 +436,7 @@ tibble(
 )
 ```
 
-> **Achado:** (→ D4)
+> **Achado:** `inspection_id` é único nas 318.177 linhas, então é a chave da inspeção. A licença é uma boa candidata a chave do estabelecimento: das 49.346 licenças válidas, 99,3% aparecem num único endereço e 97,4% com um único nome. O endereço não serve: só 45,9% dos endereços têm uma única licença, e 18,1% têm 4 ou mais, como prédios, shoppings e pontos onde negócios se sucedem. Há 859 linhas sem licença utilizável (19 vazias e 840 com "0") e 364 grupos de duplicatas disfarçadas (mesma licença, data, tipo e resultado), que somam 798 linhas excedentes. **→ D4:** a evidência favorece a licença como chave do estabelecimento; falta definir o que fazer com as 859 linhas sem licença e com as 798 duplicatas.
 
 # Bloco 6 — Geografia
 
@@ -384,7 +462,24 @@ tibble(
 )
 ```
 
-> **Achado:** (→ D8)
+E as linhas cujo `city` não menciona Chicago (ou está vazio): onde estão as coordenadas delas?
+
+```{r}
+#| label: geografia-outras-cidades
+
+geo %>%
+  filter(!str_detect(str_to_upper(city), "CHICAGO") | is.na(city)) %>%
+  summarise(
+    linhas         = n(),
+    sem_coordenada = sum(is.na(lat)),
+    lat_min        = min(lat, na.rm = TRUE),
+    lat_max        = max(lat, na.rm = TRUE),
+    lon_min        = min(lon, na.rm = TRUE),
+    lon_max        = max(lon, na.rm = TRUE)
+  )
+```
+
+> **Achado:** 1.064 inspeções (0,3%) não têm coordenadas, e nenhuma das demais cai fora da caixa de Chicago. Das 467 linhas cujo `city` não menciona Chicago ou está vazio, 261 não têm coordenada e as outras 206 têm coordenadas dentro de Chicago. Ou seja, o campo `city` está errado nesses casos, e não a localização. A análise espacial é viável e perde muito pouco. **→ D8:** decidir se as 1.064 linhas sem coordenada ficam de fora só dos mapas ou de toda a análise.
 
 # Bloco 7 — Formato das violações
 
@@ -398,22 +493,58 @@ Cada violação é separada por `|`, então o número de violações é o númer
 violacoes <- inspecoes %>%
   filter(!is.na(violations), !is.na(data)) %>%
   mutate(
-    periodo       = if_else(data < as.Date("2018-07-01"), "antes de 07/2018", "a partir de 07/2018"),
-    n_violacoes   = str_count(violations, fixed("|")) + 1,
-    primeiro_num  = as.integer(str_extract(violations, "^\\d+"))
+    periodo     = if_else(data < as.Date("2018-07-01"), "antes de 07/2018", "a partir de 07/2018"),
+    n_violacoes = str_count(violations, fixed("|")) + 1
   )
 
 violacoes %>%
   group_by(periodo) %>%
   summarise(
-    inspecoes          = n(),
-    media_violacoes    = round(mean(n_violacoes), 1),
-    mediana_violacoes  = median(n_violacoes),
-    max_violacoes      = max(n_violacoes),
-    menor_numero       = min(primeiro_num, na.rm = TRUE),
-    maior_numero       = max(primeiro_num, na.rm = TRUE),
-    sem_numero_inicial = sum(is.na(primeiro_num))
+    inspecoes         = n(),
+    media_violacoes   = round(mean(n_violacoes), 1),
+    mediana_violacoes = median(n_violacoes),
+    max_violacoes     = max(n_violacoes)
   )
+```
+
+Separando o texto em uma linha por violação (só para olhar; a separação oficial é feita no `03_separar_violacoes.R`):
+
+```{r}
+#| label: violacoes-numeracao
+
+todas_violacoes <- violacoes %>%
+  select(inspection_id, periodo, violations) %>%
+  separate_longer_delim(violations, delim = "|") %>%
+  mutate(
+    violacao     = str_trim(violations),
+    numero       = as.integer(str_extract(violacao, "^\\d+")),
+    tem_comments = str_detect(violacao, "- Comments:")
+  )
+
+todas_violacoes %>%
+  group_by(periodo) %>%
+  summarise(
+    violacoes         = n(),
+    numeros_distintos = n_distinct(numero),
+    menor_numero      = min(numero, na.rm = TRUE),
+    maior_numero      = max(numero, na.rm = TRUE),
+    sem_numero        = sum(is.na(numero)),
+    sem_comments      = sum(!tem_comments)
+  )
+```
+
+O mesmo número tem o mesmo significado nos dois períodos? Descrição mais frequente dos números 1 e 34:
+
+```{r}
+#| label: violacoes-significado
+
+todas_violacoes %>%
+  filter(numero %in% c(1, 34)) %>%
+  mutate(descricao = str_trunc(str_remove(violacao, " - Comments:.*$"), 80)) %>%
+  count(numero, periodo, descricao, sort = TRUE) %>%
+  group_by(numero, periodo) %>%
+  slice_head(n = 1) %>%
+  ungroup()
 ```
 
 Exemplos de cada período (início do texto):
@@ -430,7 +561,7 @@ violacoes %>%
   transmute(periodo, inicio = str_trunc(violations, 250))
 ```
 
-> **Achado:** (→ D1, script 03)
+> **Achado:** o formato é o mesmo nos dois períodos: violações separadas por `|`, cada uma no padrão `número. DESCRIÇÃO - Comments: texto do fiscal`, e todas começam com um número. O catálogo de violações, porém, mudou em 07/2018: antes havia 46 números em uso (entre 1 e 70, com saltos), depois há 64 (de 1 a 64), e o mesmo número passou a significar outra coisa. O número 1 era "Source sound condition..." e virou "Person in charge present..."; o número 34 era "Floors..." (71.794 ocorrências) e virou "Plant food properly cooked..." (6 ocorrências). A média também subiu, de 4,1 para 5,0 violações por inspeção. Uma pequena parte das violações vem sem "Comments:" (683 antes e 1.107 depois, cerca de 0,1% a 0,2%). **→ D1:** o número de uma violação não tem o mesmo significado antes e depois de 07/2018, o que reforça o corte da janela. **→ script 03:** separar por `|` e extrair número, descrição e comentário com expressão regular, tratando o comentário como opcional.
 
 # Bloco 8 — Reinspeções
 
@@ -458,17 +589,23 @@ reinsp %>%
   mutate(pct = pct(n / sum(n)))
 ```
 
-> **Achado:** (→ D6)
+> **Achado:** 61.366 inspeções (19,3%) são reinspeções. Três tipos concentram 99,5% delas: Canvass Re-Inspection (35.462), License Re-Inspection (12.895) e Complaint Re-Inspection (12.726). O resto são grafias soltas, como "REINSPECTION" e "1315 license reinspection". Nas reinspeções, 77,5% resultam em Pass, 11,7% em Pass w/ Conditions e 9,7% em Fail. **→ D6:** cada reinspeção precisa ser ligada ao Fail anterior da mesma licença. **→ D5:** reinspeções formam um grupo próprio, porque só acontecem depois de um problema e têm taxa de reprovação muito menor.
 
 # Achados
 
-| \#  | Achado (com número) | Decisão |
-|-----|---------------------|---------|
-| 1   |                     | D1      |
-| 2   |                     | D2      |
-| 3   |                     | D3      |
-| 4   |                     | D4      |
-| 5   |                     | D5      |
-| 6   |                     | D6      |
-| 7   |                     | D7      |
-| 8   |                     | D8      |
+Os números abaixo se referem à versão de 09/11/2026, que embasou as decisões. Downloads mais novos mudam os valores, mas não devem mudar as conclusões.
+
+| Nº | Achado | Decisão |
+|-----------------|--------------------------|-----------------------------|
+| 1 | O catálogo de violações muda em 07/2018 (46 códigos → 64, e o mesmo número passa a significar outra coisa), e Pass w/ Conditions sobe de 9,6% para 21,1%: os dois períodos não são comparáveis | D1 |
+| 2 | Nov/2026 tem só 171 inspeções: o último mês está incompleto, e o fim da janela precisa ser calculado | D1 |
+| 3 | 2020 tem o menor volume da série (15.123), por causa da pandemia, e fica dentro da janela | D1 |
+| 4 | Desde 07/2018, 16,1% das inspeções não avaliaram condições sanitárias (Out of Business, No Entry, Not Ready) | D2 |
+| 5 | Taxa de reprovação desde 07/2018: 22,7% com Pass w/ Conditions como aprovado; 30,3% sem ele | D3 |
+| 6 | Licença: 99,3% com um único endereço e 97,4% com um único nome; endereço: só 45,9% com uma única licença | D4 |
+| 7 | 859 linhas sem licença utilizável e 798 duplicatas excedentes | D4 |
+| 8 | 7 tipos de inspeção cobrem 95% das linhas (de 111 grafias); 9 tipos de estabelecimento mais o vazio cobrem 95% (de 528) | D5 |
+| 9 | Taxa de reprovação varia de 8,8% (reinspeção) a 35,2% (reclamação): os tipos não podem ser misturados | D5 |
+| 10 | 19,3% das inspeções são reinspeções; 3 tipos concentram 99,5% delas | D6 |
+| 11 | `violations` vazio = sem violação registrada (24,9% dos Pass), mas 3.660 Fail vêm sem violação | D7 |
+| 12 | `city` tem grafias variadas e nomes de cidades vizinhas, mas as coordenadas desses casos caem dentro de Chicago; só 1.064 linhas (0,3%) sem coordenada | D8 |
