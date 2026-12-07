@@ -1,0 +1,474 @@
+valor_original,n,pct_acumulado,sugestao,grupo
+RESTAURANT,215907,67.86,Restaurante,Restaurante
+GROCERY STORE,38106,79.83,Mercado,Mercado
+SCHOOL,19878,86.08,Escola,Escola
+CHILDREN'S SERVICES FACILITY,7886,88.56,Creche,Creche
+,5361,90.24,Desconhecido,Desconhecido
+BAKERY,4575,91.68,Padaria,Padaria
+DAYCARE ABOVE AND UNDER 2 YEARS,4194,93,Creche,Creche
+DAYCARE (2 - 6 YEARS),3277,94.03,Creche,Creche
+LONG TERM CARE,2449,94.8,Saúde e longa permanência,Saúde e longa permanência
+CATERING,1968,95.42,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+LIQUOR,1380,95.85,Outros,Outros
+MOBILE FOOD PREPARER,1331,96.27,Móvel,Móvel
+HOSPITAL,1001,96.59,Saúde e longa permanência,Saúde e longa permanência
+MOBILE FOOD DISPENSER,968,96.89,Móvel,Móvel
+GOLDEN DINER,896,97.17,Outros,Outros
+DAYCARE COMBO 1586,627,97.37,Creche,Creche
+WHOLESALE,594,97.56,Outros,Outros
+SHARED KITCHEN USER (LONG TERM),499,97.71,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+TAVERN,466,97.86,Bar,Bar
+SPECIAL EVENT,384,97.98,Outros,Outros
+SHARED KITCHEN,340,98.09,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+DAYCARE (UNDER 2 YEARS),300,98.18,Creche,Creche
+BANQUET HALL,275,98.27,Outros,Outros
+GAS STATION,226,98.34,Loja de conveniência,Loja de conveniência
+CHARTER SCHOOL,179,98.39,Escola,Escola
+SHELTER,165,98.45,Outros,Outros
+MOBILE PREPARED FOOD VENDOR,160,98.5,Móvel,Móvel
+BANQUET,137,98.54,Outros,Outros
+LIVE POULTRY,129,98.58,Outros,Outros
+PRIVATE SCHOOL,128,98.62,Escola,Escola
+KIOSK,104,98.65,Outros,Outros
+MOBILE FROZEN DESSERTS VENDOR,102,98.68,Móvel,Móvel
+DAYCARE,78,98.71,Creche,Creche
+COOKING SCHOOL,74,98.73,Escola,Outros
+CAFETERIA,73,98.76,Outros,Outros
+CONVENIENCE STORE,72,98.78,Loja de conveniência,Loja de conveniência
+ROOFTOP,72,98.8,Outros,Outros
+STADIUM,67,98.82,Outros,Outros
+NAVY PIER KIOSK,66,98.84,Outros,Outros
+COFFEE SHOP,63,98.86,Outros,Outros
+POP-UP ESTABLISHMENT HOST-TIER II,62,98.88,Outros,Outros
+RESTAURANT/BAR,58,98.9,Revisar: Restaurante | Bar,Restaurante
+GROCERY STORE/GAS STATION,57,98.92,Revisar: Mercado | Loja de conveniência,Mercado
+ROOFTOPS,57,98.94,Outros,Outros
+SHARED KITCHEN USER (SHORT TERM),51,98.95,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+HOTEL,49,98.97,Outros,Outros
+STORE,49,98.98,Outros,Outros
+SUPPORTIVE LIVING,48,99,Outros,Outros
+CHURCH,47,99.01,Outros,Outros
+CONVENIENCE,46,99.03,Loja de conveniência,Loja de conveniência
+GROCERY/RESTAURANT,46,99.04,Revisar: Restaurante | Mercado,Mercado
+1023 CHILDERN'S SERVICES FACILITY,45,99.06,Outros,Creche
+COMMISSARY,43,99.07,Outros,Outros
+BAR,42,99.08,Bar,Bar
+ICE CREAM SHOP,42,99.1,Outros,Outros
+ROOF TOPS,36,99.11,Outros,Outros
+ASSISTED LIVING,35,99.12,Outros,Outros
+GROCERY & RESTAURANT,35,99.13,Revisar: Restaurante | Mercado,Mercado
+RESTAURANT/GROCERY STORE,35,99.14,Revisar: Restaurante | Mercado,Restaurante
+CHURCH KITCHEN,34,99.15,Outros,Outros
+CULINARY SCHOOL,34,99.16,Escola,Outros
+HERBALIFE,32,99.17,Outros,Outros
+NURSING HOME,31,99.18,Saúde e longa permanência,Saúde e longa permanência
+ROOF TOP,29,99.19,Outros,Outros
+THEATER,29,99.2,Outros,Outros
+PALETERIA,28,99.21,Outros,Outros
+AFTER SCHOOL PROGRAM,27,99.22,Escola,Escola
+GROCERY(SUSHI PREP),26,99.22,Mercado,Mercado
+UNIVERSITY CAFETERIA,26,99.23,Outros,Outros
+CHARTER,24,99.24,Outros,Outros
+PUBLIC SHCOOL,24,99.25,Outros,Outros
+FITNESS CENTER,23,99.26,Outros,Outros
+GAS STATION/MINI MART,23,99.26,Loja de conveniência,Loja de conveniência
+1023-CHILDREN'S SERVICES FACILITY,22,99.27,Creche,Creche
+ADULT DAYCARE,21,99.28,Creche,Outros
+ASSISTED LIVING SENIOR CARE,21,99.28,Outros,Outros
+BREWERY,21,99.29,Outros,Outros
+REHAB CENTER,21,99.3,Outros,Outros
+THEATRE,21,99.3,Outros,Outros
+CHILDRENS SERVICES FACILITY,20,99.31,Creche,Creche
+GAS STATION/GROCERY,20,99.31,Revisar: Mercado | Loja de conveniência,Loja de conveniência
+RIVERWALK,20,99.32,Outros,Outros
+WRIGLEY ROOFTOP,20,99.33,Outros,Outros
+DAYCARE NIGHT,19,99.33,Creche,Creche
+GAS STATION/RESTAURANT,19,99.34,Revisar: Restaurante | Loja de conveniência,Loja de conveniência
+GROCERY STORE/COOKING SCHOOL,19,99.35,Revisar: Mercado | Escola,Mercado
+GROCERY/BAKERY,19,99.35,Revisar: Mercado | Padaria,Mercado
+MOBILE DESSERTS VENDOR,19,99.36,Móvel,Móvel
+OTHER,19,99.36,Outros,Outros
+WRIGLEY ROOF TOP,19,99.37,Outros,Outros
+DINING HALL,18,99.37,Outros,Outros
+JUICE BAR,18,99.38,Bar,Outros
+LOUNGE/BANQUET HALL,18,99.39,Outros,Outros
+MOBILE FOOD,18,99.39,Móvel,Móvel
+MOBILE FOOD TRUCK,18,99.4,Móvel,Móvel
+MOVIE THEATER,18,99.4,Outros,Outros
+SENIOR DAY CARE,18,99.41,Creche,Outros
+CHURCH/SPECIAL EVENTS,17,99.41,Outros,Outros
+LONG TERM CARE FACILITY,17,99.42,Saúde e longa permanência,Saúde e longa permanência
+MOVIE THEATRE,17,99.42,Outros,Outros
+MUSIC VENUE,17,99.43,Outros,Outros
+PASTRY SCHOOL,17,99.44,Escola,Outros
+POP-UP FOOD ESTABLISHMENT USER-TIER II,17,99.44,Outros,Outros
+BANQUET HALL/CATERING,16,99.45,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+CATERING/CAFE,16,99.45,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+DAYCARE 2 YRS TO 12 YRS,16,99.46,Creche,Creche
+EVENT SPACE,16,99.46,Outros,Outros
+NIGHT CLUB,16,99.47,Outros,Outros
+1023,15,99.47,Outros,Outros
+A-NOT-FOR-PROFIT CHEF TRAINING PROGRAM,15,99.48,Outros,Outros
+BANQUETS,15,99.48,Outros,Outros
+CUSTOM POULTRY SLAUGHTER,15,99.48,Outros,Outros
+DAYCARE (2 YEARS),15,99.49,Creche,Creche
+GAS STATION/STORE,15,99.49,Loja de conveniência,Loja de conveniência
+GROCERY STORE/BAKERY,15,99.5,Revisar: Mercado | Padaria,Mercado
+GROCERY/GAS STATION,15,99.5,Revisar: Mercado | Loja de conveniência,Mercado
+SLAUGHTER HOUSE/ GROCERY,15,99.51,Mercado,Mercado
+DAY CARE 2-14,14,99.51,Creche,Creche
+EVENT CENTER,14,99.52,Outros,Outros
+ICE CREAM,14,99.52,Outros,Outros
+OUTREACH CULINARY KITCHEN,14,99.53,Outros,Outros
+BANQUET FACILITY,13,99.53,Outros,Outros
+CANDY/GELATO,13,99.53,Outros,Outros
+DONUT SHOP,13,99.54,Outros,Outros
+POULTRY SLAUGHTER,13,99.54,Outros,Outros
+REGULATED BUSINESS,13,99.55,Outros,Outros
+WAREHOUSE,13,99.55,Outros,Outros
+CATERING/BANQUET,12,99.55,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+COLLEGE,12,99.56,Outros,Outros
+COMMISSARY FOR SOFT SERVE ICE CREAM TRUCKS,12,99.56,Outros,Outros
+EMPLOYEE KITCHEN,12,99.57,Outros,Outros
+GROCERY AND BUTCHER,12,99.57,Mercado,Mercado
+GROCERY STORE/TAQUERIA,12,99.57,Mercado,Mercado
+POP-UP ESTABLISHMENT HOST-TIER III,12,99.58,Outros,Outros
+WINE STORE,12,99.58,Outros,Outros
+AIRPORT LOUNGE,11,99.58,Outros,Outros
+BAKERY/DELI,11,99.59,Padaria,Padaria
+BANQUET DINING,11,99.59,Outros,Outros
+BANQUET ROOMS,11,99.59,Outros,Outros
+BUTCHER SHOP,11,99.6,Outros,Outros
+CANDY STORE,11,99.6,Outros,Outros
+CONVENIENCE/DRUG STORE,11,99.6,Loja de conveniência,Loja de conveniência
+GROCERY/TAQUERIA,11,99.61,Mercado,Mercado
+LIQUOR STORE,11,99.61,Outros,Outros
+MOBILE FROZEN DESSERTS DISPENSER-NON-MOTORIZED,11,99.62,Móvel,Móvel
+RESTAURANT/HOSPITAL,11,99.62,Revisar: Restaurante | Saúde e longa permanência,Restaurante
+VENDING COMMISSARY,11,99.62,Outros,Outros
+DOLLAR STORE,10,99.63,Outros,Outros
+GROCERY,10,99.63,Mercado,Mercado
+GROCERY/DOLLAR STORE,10,99.63,Mercado,Mercado
+RESTAURANT(PROTEIN SHAKE BAR),10,99.63,Revisar: Restaurante | Bar,Restaurante
+RETAIL STORE OFFERS COOKING CLASSES,10,99.64,Outros,Outros
+ADULT FAMILY CARE CENTER,9,99.64,Outros,Outros
+BANQUET ROOM,9,99.64,Outros,Outros
+BANQUET/KITCHEN,9,99.65,Outros,Outros
+CHARITY AID KITCHEN,9,99.65,Outros,Outros
+CITY OF CHICAGO COLLEGE,9,99.65,Outros,Outros
+COFFEE CART,9,99.65,Outros,Outros
+COFFEE KIOSK,9,99.66,Outros,Outros
+COMMISARY,9,99.66,Outros,Outros
+CONVENIENT STORE,9,99.66,Outros,Loja de conveniência
+GROCERY STORE/ RESTAURANT,9,99.67,Revisar: Restaurante | Mercado,Mercado
+HOT DOG STATION,9,99.67,Outros,Outros
+PANTRY,9,99.67,Outros,Outros
+REST/GROCERY,9,99.67,Mercado,Restaurante
+RESTAURANT.BANQUET HALLS,9,99.68,Restaurante,Restaurante
+RESTUARANT AND BAR,9,99.68,Bar,Restaurante
+SCHOOL CAFETERIA,9,99.68,Escola,Escola
+1023 CHILDERN'S SERVICE S FACILITY,8,99.69,Outros,Creche
+15 MONTS TO 5 YEARS OLD,8,99.69,Outros,Outros
+BEFORE AND AFTER SCHOOL PROGRAM,8,99.69,Escola,Escola
+CHARTER SCHOOL CAFETERIA,8,99.69,Escola,Escola
+CULINARY ARTS SCHOOL,8,99.7,Escola,Outros
+DISTRIBUTION CENTER,8,99.7,Outros,Outros
+FROZEN DESSERT PUSHCARTS,8,99.7,Outros,Outros
+GROCERY/BUTCHER,8,99.7,Mercado,Mercado
+GROCERY/SERVICE GAS STATION,8,99.71,Revisar: Mercado | Loja de conveniência,Mercado
+GYM STORE,8,99.71,Outros,Outros
+HOSTEL,8,99.71,Outros,Outros
+LIQUOR/GROCERY STORE/BAR,8,99.71,Revisar: Mercado | Bar,Mercado
+MEAT PACKING,8,99.72,Outros,Outros
+NOT-FOR-PROFIT CLUB,8,99.72,Outros,Outros
+REST/ROOFTOP,8,99.72,Outros,Restaurante
+TEACHING SCHOOL,8,99.72,Escola,Outros
+THC INFUSED BAKERY,8,99.73,Padaria,Padaria
+1023 CHILDREN'S SERVICES FACILITY,7,99.73,Creche,Creche
+DRUG/FOOD STORE,7,99.73,Outros,Outros
+FISH MARKET,7,99.73,Outros,Outros
+FOOD PANTRY,7,99.73,Outros,Outros
+GROCERY STORE / GAS STATION,7,99.74,Revisar: Mercado | Loja de conveniência,Mercado
+GROCERY/DRUG STORE,7,99.74,Mercado,Mercado
+HERBAL LIFE SHOP,7,99.74,Outros,Outros
+HIGH SCHOOL KITCHEN,7,99.74,Escola,Escola
+MOBILE FROZEN DESSERT VENDOR,7,99.75,Móvel,Móvel
+REST/GYM,7,99.75,Outros,Restaurante
+RESTAURANT/BAKERY,7,99.75,Revisar: Restaurante | Padaria,Restaurante
+ROOM SERVICE,7,99.75,Outros,Outros
+TRUCK,7,99.75,Outros,Outros
+VFW HALL,7,99.76,Outros,Outros
+YOUTH HOUSING,7,99.76,Outros,Outros
+CANDY SHOP,6,99.76,Outros,Outros
+CHURCH (SPECIAL EVENTS),6,99.76,Outros,Outros
+"DAYCARE 2-6, UNDER 6",6,99.76,Creche,Creche
+DAYCARE COMBO,6,99.77,Creche,Creche
+GAS STATION STORE,6,99.77,Loja de conveniência,Loja de conveniência
+GAS STATION/CONVENIENCE STORE,6,99.77,Loja de conveniência,Loja de conveniência
+GAS STATION/FOOD,6,99.77,Loja de conveniência,Loja de conveniência
+GROCERY/CAFE,6,99.77,Mercado,Mercado
+GROCERY/DELI,6,99.78,Mercado,Mercado
+HAIR SALON,6,99.78,Outros,Outros
+HEALTH CARE STORE,6,99.78,Outros,Outros
+HERBAL LIFE,6,99.78,Outros,Outros
+HERBAL MEDICINE,6,99.78,Outros,Outros
+HERBALIFE/ZUMBA,6,99.79,Outros,Outros
+JUICE AND SALAD BAR,6,99.79,Bar,Outros
+LIQUOR/COFFEE KIOSK,6,99.79,Outros,Outros
+NORTHERLY ISLAND,6,99.79,Outros,Outros
+POOL,6,99.79,Outros,Outros
+WINE TASTING BAR,6,99.79,Bar,Bar
+ADULT DAY SERVICE,5,99.8,Outros,Outros
+BAR/GRILL,5,99.8,Bar,Bar
+CHILDERN'S SERVICES FACILITY,5,99.8,Outros,Creche
+DELI,5,99.8,Outros,Outros
+DRUG STORE,5,99.8,Outros,Outros
+DRUG STORE/GROCERY,5,99.8,Mercado,Mercado
+EXERCISE AND NUTRITION BAR,5,99.81,Bar,Outros
+FRENCH MARKET SPACE,5,99.81,Outros,Outros
+GAS STATION /GROCERY,5,99.81,Revisar: Mercado | Loja de conveniência,Loja de conveniência
+GAS STATION/STORE GROCERY,5,99.81,Revisar: Mercado | Loja de conveniência,Loja de conveniência
+GOLF COURSE CONNCESSION STAND,5,99.81,Outros,Outros
+GROCERY STORE/DELI,5,99.81,Mercado,Mercado
+HERBAL DRINKS,5,99.82,Outros,Outros
+MFD TRUCK,5,99.82,Outros,Móvel
+MILK TEA,5,99.82,Outros,Outros
+NEWSSTAND,5,99.82,Outros,Outros
+NUTRITION SHAKES,5,99.82,Outros,Outros
+PACKAGED HEALTH FOODS,5,99.82,Outros,Outros
+PACKAGED LIQUOR,5,99.82,Outros,Outros
+PHARMACY,5,99.83,Outros,Outros
+RETAIL,5,99.83,Outros,Outros
+RIVERWALK CAFE,5,99.83,Outros,Outros
+SMOKEHOUSE,5,99.83,Outros,Outros
+SNACK SHOP,5,99.83,Outros,Outros
+SOCIAL CLUB,5,99.83,Outros,Outros
+SUSHI COUNTER,5,99.84,Outros,Outros
+UNLICENSED FACILITY,5,99.84,Outros,Outros
+ANIMAL SHELTER CAFE PERMIT,4,99.84,Outros,Outros
+BEVERAGE/SILVERWARE WAREHOUSE,4,99.84,Outros,Outros
+BOWLING LANES/BANQUETS,4,99.84,Outros,Outros
+"BUTCHER, DELI",4,99.84,Outros,Outros
+CAFE/STORE,4,99.84,Outros,Outros
+COFFEE VENDING MACHINE,4,99.84,Outros,Outros
+COLD/FROZEN FOOD STORAGE,4,99.85,Outros,Outros
+COOKING CLASS,4,99.85,Outros,Outros
+CULINARY KITCHEN,4,99.85,Outros,Outros
+DAY CARE 1023,4,99.85,Creche,Creche
+GROCERY & LIQUOR STORE,4,99.85,Mercado,Mercado
+GROCERY STORE/RESTAURANT,4,99.85,Revisar: Restaurante | Mercado,Mercado
+HERABALIFE,4,99.85,Outros,Outros
+HERBAL REMEDY,4,99.85,Outros,Outros
+HOOKA LOUNGE,4,99.86,Outros,Outros
+LAUNDROMAT,4,99.86,Outros,Outros
+LIVE POULTRY SLAUGHTER,4,99.86,Outros,Outros
+LIVE POULTRY SLAUGHTER FACILITY,4,99.86,Outros,Outros
+LONG-TERM CARE,4,99.86,Outros,Saúde e longa permanência
+LONG-TERM CARE FACILITY,4,99.86,Outros,Saúde e longa permanência
+MEXICAN CANDY STORE,4,99.86,Outros,Outros
+MOBILPREPARED FOOD VENDOR,4,99.86,Outros,Móvel
+POPCORN CORN,4,99.87,Outros,Outros
+PUSH CARTS,4,99.87,Outros,Outros
+RESTAURANT/GROCERY,4,99.87,Revisar: Restaurante | Mercado,Restaurante
+RETAIL FOOD/GAS STATION,4,99.87,Loja de conveniência,Loja de conveniência
+RETAIL STORE,4,99.87,Outros,Outros
+SUIT STORE,4,99.87,Outros,Outros
+THEATER/BAR,4,99.87,Bar,Bar
+VIDEO STORE,4,99.87,Outros,Outros
+WEIGHT LOSS PROGRAM,4,99.88,Outros,Outros
+1005 NURSING HOME,3,99.88,Saúde e longa permanência,Saúde e longa permanência
+ARCHDIOCESE,3,99.88,Outros,Outros
+BAKERY/GROCERY,3,99.88,Revisar: Mercado | Padaria,Padaria
+BANQUETS/ROOM SERVICE,3,99.88,Outros,Outros
+BLOCKBUSTER VIDEO,3,99.88,Outros,Outros
+CANDY,3,99.88,Outros,Outros
+CATERED EVENTS,3,99.88,Outros,Outros
+CELL PHONE STORE,3,99.88,Outros,Outros
+CHINESE HERBS,3,99.88,Outros,Outros
+CHURCH/DAY CARE,3,99.89,Creche,Creche
+CHURCH/SPECIAL EVENT,3,99.89,Outros,Outros
+COFFEE,3,99.89,Outros,Outros
+COFFEE AND/OR DRINKS,3,99.89,Outros,Outros
+COFFEE/TEA,3,99.89,Outros,Outros
+CONVENIENCE/GAS STATION,3,99.89,Loja de conveniência,Loja de conveniência
+CONVNIENCE STORE,3,99.89,Outros,Outros
+CULINARY CLASS ROOMS,3,99.89,Outros,Outros
+DAY CARE,3,99.89,Creche,Creche
+DAYCARE 6 WKS-5YRS,3,99.89,Creche,Creche
+DELI/BAKERY,3,99.9,Padaria,Padaria
+DISTILLERY WITH TASTING ROOM,3,99.9,Outros,Outros
+DOLLAR & GROCERY STORE,3,99.9,Mercado,Mercado
+DOLLAR TREE,3,99.9,Outros,Outros
+FITNESS STUDIO,3,99.9,Outros,Outros
+FOOD BOOTH,3,99.9,Outros,Outros
+FOOD HALL,3,99.9,Outros,Outros
+GELATO SHOP,3,99.9,Outros,Outros
+GENERAL STORE,3,99.9,Outros,Outros
+GOLF COURSE,3,99.9,Outros,Outros
+GROCERY STORE PLUS WIRELESS STORE,3,99.9,Mercado,Mercado
+HEALTH CENTER,3,99.91,Outros,Outros
+HERBALCAL,3,99.91,Outros,Outros
+HERBALIFE NUTRITION,3,99.91,Outros,Outros
+ICE CREAM PARLOR,3,99.91,Outros,Outros
+ILLEGAL VENDOR,3,99.91,Outros,Outros
+JUICE BAR/GROCERY,3,99.91,Revisar: Mercado | Bar,Mercado
+KITCHEN DEMO,3,99.91,Outros,Outros
+LIVE BUTCHER,3,99.91,Outros,Outros
+LOUNGE,3,99.91,Outros,Outros
+MFP,3,99.91,Outros,Outros
+MOBILE FROZEN DESSERT DISPENSER_NON MOTORIZED.,3,99.91,Móvel,Móvel
+MOBILE PUSH CART,3,99.92,Móvel,Móvel
+NON -PROFIT,3,99.92,Outros,Outros
+NUTRITION..SMOOTHIES/SHAKES,3,99.92,Outros,Outros
+PACKAGED FOOD DISTRIBUTION,3,99.92,Outros,Outros
+PALETERIA /ICECREAM SHOP,3,99.92,Outros,Outros
+PRE PACKAGED,3,99.92,Outros,Outros
+PREP INSIDE SCHOOL,3,99.92,Escola,Escola
+PRIVATE CLUB,3,99.92,Outros,Outros
+RETAIL FOOD,3,99.92,Outros,Outros
+SHAKES/TEAS,3,99.92,Outros,Outros
+SHARED KITCHEN SUPPLEMENTAL,3,99.93,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+SHUFFLEBOARD CLUB WITH BAR,3,99.93,Bar,Bar
+SMOOTHIE BAR,3,99.93,Bar,Outros
+TAVERN/BAR,3,99.93,Bar,Bar
+TAVERN/LIQUOR,3,99.93,Bar,Bar
+TAVERN/RESTAURANT,3,99.93,Revisar: Restaurante | Bar,Bar
+TEMPORARY KIOSK,3,99.93,Outros,Outros
+TENT RSTAURANT,3,99.93,Outros,Outros
+TEST KITCHEN/ STORAGE,3,99.93,Outros,Outros
+UNUSED STORAGE,3,99.93,Outros,Outros
+WATERMELON HOUSE,3,99.93,Outros,Outros
+WHOLESALE & RETAIL,3,99.94,Outros,Outros
+(GAS STATION),2,99.94,Loja de conveniência,Loja de conveniência
+1475 LIQUOR,2,99.94,Outros,Outros
+1584-DAY CARE ABOVE 2 YEARS,2,99.94,Creche,Creche
+ART GALLERY W/WINE AND BEER,2,99.94,Outros,Outros
+ASSISSTED LIVING,2,99.94,Outros,Outros
+BAKERY/ RESTAURANT,2,99.94,Revisar: Restaurante | Padaria,Padaria
+BAKERY/RESTAURANT,2,99.94,Revisar: Restaurante | Padaria,Padaria
+BOYS AND GIRLS CLUB,2,99.94,Outros,Outros
+CAFE,2,99.94,Outros,Outros
+CANDY MAKER,2,99.94,Outros,Outros
+CATERED LIQUOR,2,99.94,Outros,Outros
+CATERING AND WHOLESALE,2,99.94,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+CHARTER SCHOOL/CAFETERIA,2,99.94,Escola,Escola
+CHILDERN ACTIVITY FACILITY,2,99.94,Outros,Outros
+CLOTHING STORE,2,99.94,Outros,Outros
+COFFEE ROASTER,2,99.95,Outros,Outros
+COLD STORAGE FACILITY,2,99.95,Outros,Outros
+COMMIASARY,2,99.95,Outros,Outros
+CPS (CHARTER),2,99.95,Outros,Outros
+DAYCARE 1586,2,99.95,Creche,Creche
+DISTRIBUTOR,2,99.95,Outros,Outros
+DOLLAR STORE WITH GROCERY,2,99.95,Mercado,Mercado
+ENTERTAINMENT VENUE,2,99.95,Outros,Outros
+EVENT VENU,2,99.95,Outros,Outros
+FLEA MARKET,2,99.95,Outros,Outros
+FOOD PANTRY/CHURCH,2,99.95,Outros,Outros
+FREE FOOD PANTRY,2,99.95,Outros,Outros
+GAS STATION /SUBWAY MINI MART.,2,99.95,Loja de conveniência,Loja de conveniência
+GAS STATION/ GROCERY STORE,2,99.95,Revisar: Mercado | Loja de conveniência,Loja de conveniência
+GREENHOUSE,2,99.95,Outros,Outros
+GROCERY STORE /PHARMACY,2,99.96,Mercado,Mercado
+GROCERY(GAS STATION),2,99.96,Revisar: Mercado | Loja de conveniência,Mercado
+GROCERY/ RESTAURANT,2,99.96,Revisar: Restaurante | Mercado,Mercado
+GROCERY/LIQUOR STORE,2,99.96,Mercado,Mercado
+GYM,2,99.96,Outros,Outros
+HELICOPTER TERMINAL,2,99.96,Outros,Outros
+HOT DOG CART,2,99.96,Outros,Outros
+LINITED BUSINESS,2,99.96,Outros,Outros
+LIQOUR BREWERY TASTING,2,99.96,Outros,Outros
+LIQUOR CONSUMPTION ON PREMISES.,2,99.96,Outros,Outros
+LIQUOR/GROCERY,2,99.96,Mercado,Mercado
+LIQUORE STORE/BAR,2,99.96,Bar,Bar
+MAIN KITCHEN,2,99.96,Outros,Outros
+MASSAGE BAR,2,99.96,Bar,Outros
+MOBILE FOOD DESSERTS VENDOR,2,99.96,Móvel,Móvel
+MOBILE FROZEN DESSERT DISP/NON-MOTORIZED,2,99.96,Móvel,Móvel
+MUSEUM/GALLERY,2,99.97,Outros,Outros
+NAIL SALON,2,99.97,Outros,Outros
+NOT FOR PROFIT,2,99.97,Outros,Outros
+NUTRITION STORE,2,99.97,Outros,Outros
+NUTRITION/HERBALIFE,2,99.97,Outros,Outros
+POPCORN SHOP,2,99.97,Outros,Outros
+PREPACKAGE MEAL DISTRIBUTOR (1006 RETAIL),2,99.97,Outros,Outros
+PRIVATE EVENT SPACE,2,99.97,Outros,Outros
+PRODUCE STAND,2,99.97,Outros,Outros
+PUSHCART,2,99.97,Outros,Outros
+REPACKAGING PLANT,2,99.97,Outros,Outros
+RESTAURANT/BAR/THEATER,2,99.97,Revisar: Restaurante | Bar,Restaurante
+RESTAURANT/LIQUOR,2,99.97,Restaurante,Restaurante
+RETAIL SALES,2,99.97,Outros,Outros
+RETAIL WINE/WINE BAR,2,99.97,Bar,Bar
+SERVICE GAS STATION,2,99.97,Loja de conveniência,Loja de conveniência
+SOUP KITCHEN,2,99.98,Outros,Outros
+SOUP KITCHEN AND PANTRY,2,99.98,Outros,Outros
+SPA,2,99.98,Outros,Outros
+SUMMER FEEDING,2,99.98,Outros,Outros
+SUMMER FEEDING PREP AREA,2,99.98,Outros,Outros
+TAVERN/PACKAGED GOODS,2,99.98,Bar,Bar
+TEA STORE,2,99.98,Outros,Outros
+TOBACCO STORE,2,99.98,Outros,Outros
+URBAN FARM,2,99.98,Outros,Outros
+VENDING MACHINE,2,99.98,Outros,Outros
+(CONVENIENCE STORE),1,99.98,Loja de conveniência,Loja de conveniência
+AFTER SCHOOL CARE,1,99.98,Escola,Escola
+ALTERNATIVE SCHOOL,1,99.98,Escola,Escola
+ART CENTER,1,99.98,Outros,Outros
+ART GALLERY,1,99.98,Outros,Outros
+BOOK STORE,1,99.98,Outros,Outros
+CAR WASH,1,99.98,Outros,Outros
+CAT/LIQUOR,1,99.98,Outros,Outros
+CHICAGO PARK DISTRICT,1,99.98,Outros,Outros
+CHURCH (FOOD PANTRY),1,99.98,Outros,Outros
+CHURCH FOOD PANTRY,1,99.98,Outros,Outros
+CHURCH/AFTER SCHOOL PROGRAM,1,99.98,Escola,Escola
+DAY CARE COMBO (1586),1,99.98,Creche,Creche
+DAY SPA,1,99.99,Outros,Outros
+DISTRIBUTION WAREHOUSE,1,99.99,Outros,Outros
+DRUG STORE/W/ FOOD,1,99.99,Outros,Outros
+DRUG TREATMENT FACILITY,1,99.99,Outros,Outros
+FARMER'S MARKET,1,99.99,Outros,Outros
+FOOD VENDING MACHINES,1,99.99,Outros,Outros
+FROZEN DESSERTS DISPENSER -NON MOTORIZED,1,99.99,Outros,Outros
+FROZEN DESSERTS DISPENSER-NON-MOTORIZED,1,99.99,Outros,Outros
+FURNITURE STORE,1,99.99,Outros,Outros
+GAS STATION FOOD STORE,1,99.99,Loja de conveniência,Loja de conveniência
+GAS/MINI MART,1,99.99,Outros,Loja de conveniência
+GIFT SHOP,1,99.99,Outros,Outros
+GROCERY/LIQUOR,1,99.99,Mercado,Mercado
+HEALTH CENTER/NUTRITION CLASSES,1,99.99,Outros,Outros
+HEALTH CLUB,1,99.99,Outros,Outros
+HEALTH FOOD STORE,1,99.99,Outros,Outros
+HERBAL,1,99.99,Outros,Outros
+HERBAL STORE,1,99.99,Outros,Outros
+HERBALIFE STORE,1,99.99,Outros,Outros
+HOOKA BAR,1,99.99,Bar,Bar
+INCUBATOR,1,99.99,Outros,Outros
+INTERNET CAFE,1,99.99,Outros,Outros
+KIDS CAFE,1,99.99,Outros,Outros
+KIDS CAFE',1,99.99,Outros,Outros
+LIMITED BUSINESS,1,99.99,Outros,Outros
+MEAT MARKET,1,99.99,Outros,Outros
+MOBIL FOOD 1315,1,99.99,Outros,Móvel
+MOBILE DESSERT CART,1,99.99,Móvel,Móvel
+MOBILE DESSERT VENDOR,1,99.99,Móvel,Móvel
+MOBILE FROZEN DESSERTS DISPENSER-NON- MOTORIZED,1,99.99,Móvel,Móvel
+MOBILE FROZEN DESSERTS DISPENSER-NON-MOTOR,1,99.99,Móvel,Móvel
+NAIL SHOP,1,99.99,Outros,Outros
+NON-FOR PROFIT BASEMENT KIT,1,100,Outros,Outros
+NP-KIOSK,1,100,Outros,Outros
+PEDDLER,1,100,Outros,Outros
+POP-UP FOOD ESTABLISHMENT USER-TIER I,1,100,Outros,Outros
+PREPACAKAGED FOODS,1,100,Outros,Outros
+PRODUCE VENDOR,1,100,Outros,Outros
+PROTEIN SHAKE BAR,1,100,Bar,Outros
+RELIGIOUS,1,100,Outros,Outros
+RESTAURANT AND LIQUOR,1,100,Restaurante,Restaurante
+ROOFTOP PATIO,1,100,Outros,Outros
+SERVICE BAR/THEATRE,1,100,Bar,Bar
+SHARED KITCHEN USER (LONG TREM),1,100,Catering e cozinha compartilhada,Catering e cozinha compartilhada
+TAP ROOM/TAVERN/LIQUOR STORE,1,100,Bar,Bar
+TAVERN-LIQUOR,1,100,Bar,Bar
+TAVERN/1006,1,100,Bar,Bar
+WHOLESALE BAKERY,1,100,Padaria,Padaria

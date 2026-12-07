@@ -183,6 +183,13 @@ Este documento é o **pré-registro** do projeto. As regras foram escritas antes
 
 Escola e creche ficam separadas: atendem populações diferentes e têm regras diferentes. "Desconhecido" não vai para "Outros", porque não saber o tipo é diferente de ser um tipo raro.
 
+**Regras da revisão manual do mapa** (aplicadas aos 473 valores, sempre pelo significado do nome):
+- **Tipos combinados** ("GROCERY/RESTAURANT"): vale o primeiro termo que corresponde a um grupo da D5, porque é a atividade nomeada primeiro no registro. Exemplos: GROCERY/RESTAURANT → Mercado; RESTAURANT/GROCERY STORE → Restaurante; LIQUOR/GROCERY STORE/BAR → Mercado (LIQUOR não é grupo da D5).
+- **Grafias erradas e abreviações** seguem o valor correto: CHILDERN'S SERVICES FACILITY → Creche; LONG-TERM CARE → Saúde e longa permanência; MFD TRUCK e MOBILPREPARED FOOD VENDOR → Móvel; REST/ROOFTOP → Restaurante.
+- **Coincidências de palavra não definem o grupo:** escolas de culinária (COOKING, CULINARY, PASTRY e TEACHING SCHOOL) não são Escola; JUICE BAR, SMOOTHIE BAR e PROTEIN SHAKE BAR não são Bar; ADULT DAYCARE e SENIOR DAY CARE não são Creche. Todos vão para Outros.
+
+Resultado na base completa (318.177 linhas): Restaurante 67,9%, Mercado 12,1%, Escola 6,4%, Creche 5,2%, Outros 2,1%, Desconhecido 1,7%, Padaria 1,4%, Saúde e longa permanência 1,1%, Catering e cozinha compartilhada 0,9%, Móvel 0,8%, Bar 0,2%, Loja de conveniência 0,2%.
+
 ### Tipo de inspeção
 
 As regras são aplicadas nesta ordem, sobre o texto padronizado. A primeira que casar define o grupo:
@@ -196,13 +203,15 @@ As regras são aplicadas nesta ordem, sobre o texto padronizado. A primeira que 
 
 A ordem importa: "Canvass Re-Inspection" é reinspeção, não rotina.
 
+Na revisão do mapa, seis valores de uma ou poucas linhas que as regras classificavam mal foram corrigidos pelo significado: CANVAS → Rotina; "CANVASS RE INSPECTION OF CLOSE UP" (com espaço) → Reinspeção; SFP e "SFP RECENTLY INSPECTED" (SFP = Suspected Food Poisoning), "FIRE/COMPLAIN" e "TWO PEOPLE ATE AND GOT SICK." → Reclamação. Os 604 "LICENSE-TASK FORCE" ficam em Licença, como manda a regra 5. No `02_limpar.R`, `suspeita_intoxicacao` marca tanto "FOOD POISONING" quanto "SFP".
+
 Distribuição das 121.754 inspeções conclusivas da janela: Rotina 59.762 (49,1%), Reinspeção 28.323 (23,3%), Licença 16.816 (13,8%), Reclamação 16.546 (13,6%), Outros 307 (0,3%).
 
 ### Risco
 
 Risk 1 → Alto; Risk 2 → Médio; Risk 3 → Baixo; "All" (90 linhas) e vazio (89 linhas) → Desconhecido.
 
-**Implementação:** as correspondências ficam em `notas/mapa_facility_type.csv` e `notas/mapa_inspection_type.csv` (colunas `valor_original`, `grupo` e `n`). São geradas no início da fase do `02_limpar.R`, seguindo exatamente os grupos acima, e commitadas antes de qualquer taxa. O `02_limpar.R` as aplica com um join, e não com um `case_when` escrito no código, para que a tabela fique auditável e versionada.
+**Implementação:** as correspondências ficam em `notas/mapa_inspection_type.csv` (colunas `valor_original`, `grupo` e `n`) e `notas/mapa_facility_type.csv` (as mesmas, mais `pct_acumulado` e `sugestao`, que guarda o rascunho automático: comparar `sugestao` com `grupo` mostra o que a revisão manual mudou). O `R/02a_criar_mapas.R` gera o rascunho, nunca sobrescreve um mapa revisado e, a cada rodada, valida os mapas contra os dados atuais: para se houver grupo fora da D5 ou valor repetido, e avisa quando um download novo traz grafias que o mapa não conhece. O `02_limpar.R` aplica os mapas com um join, e não com um `case_when` escrito no código, para que a tabela fique auditável e versionada. Valor ausente do mapa vai para "Outros".
 
 ---
 
@@ -340,3 +349,4 @@ Todas são contagens descritivas e não calculam nenhuma taxa por grupo, então 
 | Data | Decisão | Mudança | Motivo |
 |---|---|---|---|
 | 07/12/2026 | todas | Versão 1.0 fechada | Verificações 1 a 7 concluídas; a 8 foi adiada para a fase espacial |
+| 07/12/2026 | D5 | Mapas de agrupamento revisados; regras da revisão manual registradas na D5 | Os grupos não mudaram. A revisão resolveu tipos combinados, grafias erradas e coincidências de palavra. A distribuição das conclusivas da janela por tipo de inspeção não se alterou. |
