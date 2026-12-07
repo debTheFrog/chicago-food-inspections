@@ -1,0 +1,342 @@
+# Decisões de limpeza e análise
+
+**Versão:** 1.0, fechada em 07/12/2026
+**Dados que embasaram estas decisões:** `food_inspections_2026-11-09.csv` (318.177 inspeções, 17 colunas)
+**Evidências:** `analises/01_inventario.qmd` (achados 1 a 12) e as verificações registradas no fim deste documento
+
+Este documento é o **pré-registro** do projeto. As regras foram escritas antes de qualquer taxa por grupo ser calculada. O código obedece ao documento: cada trecho do `R/02_limpar.R` que implementa uma decisão leva um comentário como `# D1 — ver notas/decisoes.md`. Mudar uma decisão é permitido, mas só com registro no "Histórico de mudanças".
+
+**Regra geral: marcar em vez de apagar.** O `02_limpar.R` cria colunas de marcação, e cada análise filtra o que precisa. Nenhuma linha válida é removida da base limpa, exceto as duplicatas (D4).
+
+---
+
+## Resumo
+
+| Decisão | Escolha em uma linha | Status |
+|---|---|---|
+| D1 Período | Colunas `periodo` e `dentro_janela` (01/07/2018 até o último mês completo); séries de volume usam 2010 em diante | definida |
+| D2 Denominador | Só inspeções conclusivas (Pass, Pass w/ Conditions, Fail) entram na taxa; as demais ficam marcadas | definida |
+| D3 Pass w/ Conditions | Desfecho principal: Fail × (Pass + PwC). Secundário: (Fail + PwC) × Pass | definida |
+| D4 Estabelecimento | Chave = licença limpa; métrica principal por inspeção; por estabelecimento = 1ª rotina do ano | definida |
+| D5 Agrupamentos | Tabelas de correspondência em CSV, por significado regulatório, nunca pela taxa | definida |
+| D6 Reinspeção ↔ Fail | Liga à última inspeção conclusiva anterior do mesmo estabelecimento, dentro de N dias | provisória: N definido no SQL |
+| D7 Violações vazias | Conclusiva sem texto = 0 violações; não conclusiva = NA; Fail sem violação fica marcado | definida |
+| D8 Localização | Ponto-no-polígono das community areas, só na análise espacial | definida |
+| D9 População da métrica | Taxa principal só com inspeções de rotina; reclamação e licença à parte; reinspeção nunca em taxa agregada | definida |
+| D10 Incerteza | IC 95% por bootstrap por estabelecimento; efeitos em pontos percentuais; n mínimo de 100 | definida |
+
+**Números de referência nesta versão dos dados:**
+
+| | Inspeções |
+|---|---|
+| Base completa | 318.177 |
+| Antes de 07/2018 | 172.879 (54%) |
+| Janela de análise (01/07/2018 a 31/10/2026) | 145.127 |
+| Conclusivas na janela | 121.754 (83,9%) |
+| Rotina conclusiva na janela (população da taxa principal) | 59.762 |
+
+---
+
+## D1 — Período de análise
+
+**Tipo:** filtro, implementado como marcação
+
+**Pergunta:** que período de inspeções entra em cada análise?
+
+**Opções:**
+- A) Série completa (01/2010 até hoje) para tudo
+- B) De 01/07/2018 até o último mês completo, apagando o resto
+- C) De 01/2019 até o último mês completo
+- D) De 01/07/2018 até uma data fixa digitada
+- E) Marcar o período e filtrar por análise: taxas e violações a partir de 07/2018; séries de volume desde 2010
+
+**Escolha:** E.
+
+**Justificativa:**
+- Em 07/2018 o procedimento de inspeção mudou (a descrição oficial do dataset traz uma nota sobre essa mudança; ver "Fontes"). O catálogo de violações passou de 46 para 64 códigos, e o mesmo número mudou de significado: o 34 era "Floors", com 71.794 ocorrências, e virou "Plant food properly cooked", com 6. Taxas e violações de antes e de depois usam réguas diferentes. Isso descarta A.
+- Pass w/ Conditions passou de 9,6% para 21,1% das inspeções. Taxas de reprovação de antes e de depois não são comparáveis.
+- Volume de inspeções, frequência de visitas e proporção de Out of Business não dependem do catálogo. Apagar o pré-2018 (B) perderia essas séries sem ganho. Isso descarta B.
+- C perde 6 meses sem ganho metodológico: o corte relevante é a mudança de procedimento, não o ano civil.
+- D contraria a escolha de análise viva. O mês mais recente está sempre incompleto: novembro/2026 tem 171 inspeções, contra uma mediana mensal de 1.600,5 em 2019.
+
+**Regra da data de corte:** `data_corte` é o último dia do mês anterior ao mês da inspeção mais recente da base. Ela é calculada a partir dos próprios dados, e não da data do sistema. Nesta versão, `data_corte` = 31/10/2026.
+
+**Pandemia:** 2020 fica dentro da janela (15.123 inspeções, o menor volume da série) e é sinalizado nos gráficos. Como análise de sensibilidade, os resultados principais são refeitos excluindo 03/2020 a 06/2021.
+
+**Consequência:** 172.879 inspeções (54% da base) ficam marcadas como `pre_2018` e entram só nas séries de volume. As 171 inspeções do mês incompleto ficam fora de tudo. A janela tem 145.127 inspeções.
+
+**Implementação:** `R/02_limpar.R`, seção "D1". Colunas `periodo` ("pre_2018" / "pos_2018") e `dentro_janela` (TRUE se for pós-2018 e até `data_corte`).
+
+---
+
+## D2 — Denominador da taxa
+
+**Tipo:** definição
+
+**Pergunta:** quais inspeções contam no denominador da taxa de reprovação?
+
+**Opções:**
+- A) Todas as inspeções
+- B) Só as conclusivas (Pass, Pass w/ Conditions, Fail), marcando as demais
+- C) Só as conclusivas, apagando as demais
+
+**Escolha:** B.
+
+**Justificativa:**
+- Desde 07/2018, 16,1% das inspeções não avaliaram condições sanitárias: Out of Business 7,4%, No Entry 6,3%, Not Ready 2,4%, e Business Not Located é residual. Nessas visitas, o fiscal não observou a cozinha. Contá-las como "não reprovação" (A) diluiria a taxa com visitas que não mediram nada.
+- Essas visitas são informação operacional valiosa ("quantas visitas encontraram o estabelecimento fechado?"). Apagá-las (C) perderia essa análise.
+
+**Consequência:** das 145.127 inspeções da janela, 121.754 são conclusivas. As outras 23.373 (16,1%) ficam fora de toda taxa de reprovação e continuam disponíveis para a análise operacional.
+
+**Implementação:** `R/02_limpar.R`, seção "D2". Colunas `resultado` (categoria padronizada) e `avaliou_condicoes` (TRUE se Pass, Pass w/ Conditions ou Fail).
+
+---
+
+## D3 — Pass w/ Conditions
+
+**Tipo:** definição
+
+**Pergunta:** como tratar Pass w/ Conditions na taxa de reprovação?
+
+**Opções:**
+- A) Como aprovado: `Fail / (Pass + PwC + Fail)`
+- B) Excluir do denominador: `Fail / (Pass + Fail)`
+- C) Como reprovado: `(Fail + PwC) / (Pass + PwC + Fail)`
+- D) A como desfecho principal e C como secundário, com categoria própria na descritiva
+
+**Escolha:** D.
+
+**Justificativa:**
+- Pela descrição oficial do dataset (ver "Fontes"), Pass w/ Conditions significa que foram encontradas violações críticas ou graves, **mas corrigidas durante a inspeção**. Fail significa violações críticas ou graves que **não puderam ser corrigidas** durante a inspeção. São situações diferentes, e por isso A é o desfecho principal. A mesma descrição avisa que Fail não significa necessariamente que a licença foi suspensa, então nenhum dos dois desfechos é interpretado como "fechamento".
+- **B é rejeitada por um motivo estatístico:** ela exclui observações com base no valor do próprio desfecho. Cerca de 25% das inspeções conclusivas (21,1 ÷ 84,0) seriam descartadas justamente por terem um certo resultado, o que é seleção pela variável resposta. A taxa sobe de 22,7% para 30,3% sem que nada no mundo tenha mudado.
+- C sozinha trataria "corrigido na hora" como igual a "não corrigível" e perderia a distinção que o próprio departamento faz. Mas ela mede algo útil ("foi encontrado algum problema crítico ou grave?"), por isso fica como desfecho secundário.
+
+**Consequência:** duas variáveis de desfecho, sempre com a mesma população e o mesmo denominador. A descritiva mostra as três categorias separadas.
+
+**Implementação:** `R/02_limpar.R`, seção "D3". Colunas `reprovou` (1 se Fail; 0 se Pass ou PwC; NA se não conclusiva) e `nao_conforme` (1 se Fail ou PwC; 0 se Pass; NA se não conclusiva).
+
+---
+
+## D4 — Chave do estabelecimento e unidade da métrica
+
+**Tipo:** identidade
+
+**Pergunta:** o que identifica "o mesmo estabelecimento", e a taxa principal é por inspeção ou por estabelecimento?
+
+**Opções para a chave:**
+- A) Licença limpa
+- B) Licença + endereço
+- C) Nome + endereço normalizados
+
+**Escolha (chave):** A, com marcações.
+
+**Opções para a unidade:**
+- A) Por inspeção
+- B) Por estabelecimento: "reprovou ao menos uma vez no período"
+- C) Por estabelecimento com exposição padronizada: resultado da 1ª inspeção de rotina de cada estabelecimento em cada ano civil
+
+**Escolha (unidade):** A como métrica principal; C quando a pergunta for sobre estabelecimentos.
+
+**Justificativa:**
+- Das 49.346 licenças válidas, 99,3% aparecem num único endereço e 97,4% com um único nome. A licença é uma boa chave na grande maioria dos casos.
+- O endereço não serve como chave: só 45,9% dos endereços têm uma única licença, e 18,1% têm 4 ou mais. B e C dividiriam o mesmo estabelecimento em vários sempre que o endereço ou o nome aparecesse com grafias diferentes. Esse erro seria maior que o dos 0,7% de licenças com mais de um endereço.
+- A unidade B é rejeitada porque depende de quantas vezes o estabelecimento foi inspecionado. Com probabilidade constante `p` de reprovar, a chance de reprovar ao menos uma vez em `n` inspeções é `1 − (1 − p)^n`. Com p = 0,227, isso dá 22,7% para n = 1 e 64,3% para n = 4. E a frequência não é aleatória: pela descrição oficial, estabelecimentos de Risk 1 são inspecionados com mais frequência. Na unidade B, o grupo de risco alto pareceria "pior" só por ser visitado mais vezes.
+- A unidade C fixa a exposição (uma inspeção por estabelecimento por ano) e elimina esse viés.
+
+**Regras de limpeza:**
+- Licença vazia ou "0" → `estab_id` = NA. Essas 859 linhas (19 vazias e 840 com "0") entram nas taxas por inspeção e ficam fora das análises por estabelecimento (persistência, transições, reinspeção).
+- Licença com mais de um endereço → mantém a licença como chave e marca `licenca_multi_endereco = TRUE`. Sensibilidade: as análises por estabelecimento são refeitas sem elas.
+- **Duplicatas:** mesma licença + mesma data + mesmo tipo de inspeção + mesmo resultado, com `inspection_id` diferentes, contadas só entre licenças válidas. Fica um registro por grupo: o que tem texto de violações; em empate, o de menor `inspection_id`. É a mesma definição usada no inventário: 364 grupos, 798 linhas excedentes.
+
+**Consequência:** 798 linhas removidas, as únicas remoções do projeto. Cerca de 0,7% das licenças ficam marcadas como multiendereço. Na janela, 153 das 59.762 inspeções de rotina conclusivas não têm licença válida e ficam fora da unidade C.
+
+**Implementação:** `R/02_limpar.R`, seção "D4". Colunas `estab_id` e `licenca_multi_endereco`; remoção das duplicatas, com a contagem registrada no funil.
+
+---
+
+## D5 — Agrupamentos
+
+**Tipo:** recodificação
+
+**Pergunta:** como agrupar tipo de estabelecimento, tipo de inspeção e risco?
+
+**Princípio (inegociável):** os grupos são definidos pelo **significado regulatório** de cada categoria. **Nenhum agrupamento usa a taxa de reprovação como critério.** Agrupar categorias porque "reprovam parecido" tornaria as comparações circulares.
+
+### Tipo de estabelecimento
+
+`facility_type` tem 528 grafias (473 depois de padronizar maiúsculas e espaços). Dez valores cobrem 95% das inspeções: 9 tipos reais e o vazio. Regra: padronizar o texto, classificar à mão os valores listados abaixo e mandar para "Outros" todo valor que não estiver no mapa.
+
+| Grupo | Exemplos de valores originais |
+|---|---|
+| Restaurante | RESTAURANT |
+| Mercado | GROCERY STORE, SUPERMARKET |
+| Escola | SCHOOL, CHARTER SCHOOL, PRIVATE SCHOOL |
+| Creche | DAYCARE, CHILDREN'S SERVICES FACILITY |
+| Padaria | BAKERY |
+| Saúde e longa permanência | HOSPITAL, LONG TERM CARE, NURSING HOME |
+| Bar | TAVERN, BAR |
+| Loja de conveniência | GAS STATION, CONVENIENCE STORE |
+| Catering e cozinha compartilhada | CATERING, SHARED KITCHEN |
+| Móvel | MOBILE FOOD DISPENSER, FOOD TRUCK |
+| Outros | todo valor que não está no mapa |
+| Desconhecido | vazio (5.361 linhas) |
+
+Escola e creche ficam separadas: atendem populações diferentes e têm regras diferentes. "Desconhecido" não vai para "Outros", porque não saber o tipo é diferente de ser um tipo raro.
+
+### Tipo de inspeção
+
+As regras são aplicadas nesta ordem, sobre o texto padronizado. A primeira que casar define o grupo:
+
+1. Vazio → **Desconhecido**
+2. Contém "RE-INSP" ou "REINSP" → **Reinspeção**
+3. Contém "CANVASS" → **Rotina**
+4. Contém "COMPLAINT" ou "FOOD POISONING" → **Reclamação**. Suspected Food Poisoning também é marcado em `suspeita_intoxicacao`.
+5. Contém "LICENSE" → **Licença**
+6. Qualquer outro valor (Recent Inspection, Non-Inspection, Consultation etc.) → **Outros**
+
+A ordem importa: "Canvass Re-Inspection" é reinspeção, não rotina.
+
+Distribuição das 121.754 inspeções conclusivas da janela: Rotina 59.762 (49,1%), Reinspeção 28.323 (23,3%), Licença 16.816 (13,8%), Reclamação 16.546 (13,6%), Outros 307 (0,3%).
+
+### Risco
+
+Risk 1 → Alto; Risk 2 → Médio; Risk 3 → Baixo; "All" (90 linhas) e vazio (89 linhas) → Desconhecido.
+
+**Implementação:** as correspondências ficam em `notas/mapa_facility_type.csv` e `notas/mapa_inspection_type.csv` (colunas `valor_original`, `grupo` e `n`). São geradas no início da fase do `02_limpar.R`, seguindo exatamente os grupos acima, e commitadas antes de qualquer taxa. O `02_limpar.R` as aplica com um join, e não com um `case_when` escrito no código, para que a tabela fique auditável e versionada.
+
+---
+
+## D6 — Ligação reinspeção ↔ Fail
+
+**Tipo:** identidade · **PROVISÓRIA: revisar na fase do SQL**
+
+**Pergunta:** a qual inspeção anterior cada reinspeção se refere?
+
+**Escolha provisória:** a reinspeção se liga à **última inspeção conclusiva anterior** do mesmo `estab_id`, se essa inspeção for Fail ou Pass w/ Conditions e tiver ocorrido até **N dias** antes. Se houver dois Fail antes, vale o mais recente. Uma reinspeção sem origem encontrada fica marcada como `origem_nao_identificada`.
+
+**Como N será definido:** pelo percentil 95 da distribuição dos intervalos "Fail → próxima inspeção do mesmo estabelecimento", calculada no SQL, com teto de 180 dias. O valor encontrado será registrado no "Histórico de mudanças" antes de qualquer análise operacional.
+
+**Por que provisória é aceitável:** N é uma escala de tempo, não uma taxa. Ele é definido pela distribuição dos intervalos, sem olhar resultados por grupo, então não abre espaço para escolher o N "que dá a melhor história".
+
+**Implementação:** `sql/02_views_operacionais.sql`, com funções de janela `LAG` / `LEAD` por `estab_id`.
+
+---
+
+## D7 — Campo de violações vazio
+
+**Tipo:** definição
+
+**Pergunta:** o que significa `violations` vazio?
+
+**Escolha:**
+- Inspeção **conclusiva** com texto vazio → `n_violacoes = 0`.
+- Inspeção **não conclusiva** → `n_violacoes = NA`. Nada foi avaliado, então 0 seria uma afirmação falsa.
+- **Fail sem violação registrada** (715 desde 07/2018) → `fail_sem_violacao = TRUE`. Essas inspeções continuam nas taxas de reprovação, porque o resultado é o dado mais confiável da linha, e ficam fora das análises sobre o conteúdo das violações.
+
+**Justificativa:** no pós-2018, o texto vem vazio em 29,8% dos Pass e em só 2,6% dos Fail. Se o vazio fosse uma falha de registro, atingiria os resultados de forma parecida. Como quase nunca atinge o Fail, a leitura "vazio = nenhuma violação" é a mais coerente. Nas não conclusivas, o vazio aparece em praticamente 100% das linhas, porque a inspeção não aconteceu.
+
+**Consequência:** a distinção entre 0 e NA impede que visitas a estabelecimentos fechados apareçam como "inspeções sem violação".
+
+**Implementação:** `R/02_limpar.R`, seção "D7". A separação do texto em uma linha por violação fica no `R/03_separar_violacoes.R` e usa só o pós-2018.
+
+---
+
+## D8 — Localização
+
+**Tipo:** filtro, implementado como marcação
+
+**Pergunta:** como decidir se uma inspeção está em Chicago e se pode ir para o mapa?
+
+**Opções:**
+- A) Filtrar pelo campo `city`
+- B) Caixa retangular de latitude/longitude
+- C) Ponto-no-polígono com os limites das 77 community areas
+
+**Escolha:** C, aplicada só na análise espacial.
+
+**Justificativa:**
+- O campo `city` reflete o endereço digitado, não a jurisdição. Só 316.854 linhas têm exatamente "CHICAGO"; há mais de dez grafias (CCHICAGO, CHICAGOO, 312CHICAGO...) e 185 cidades vazias. Das 467 linhas com cidade diferente de Chicago ou vazia, 206 têm coordenadas dentro de Chicago. Filtrar por `city` (A) descartaria inspeções válidas.
+- Uma caixa retangular inclui pedaços de municípios vizinhos. Isso descarta B.
+- O polígono oficial é exato e, de quebra, atribui a community area de cada inspeção.
+
+**Por que só na análise espacial:** nenhuma análise não espacial depende da localização, e todas mantêm as linhas. Calcular o polígono no `02_limpar.R` colocaria o pacote `sf` e um segundo download dentro do núcleo do projeto sem necessidade.
+
+**Consequência:** as 1.064 inspeções sem coordenadas, e as que caírem fora do polígono, ficam fora só dos mapas e das taxas por área. O número de inspeções fora do polígono é registrado no "Histórico de mudanças" quando a análise espacial for feita. Ele não altera a regra, só mede seu efeito.
+
+**Implementação:** fase espacial (`analises/04_espacial.qmd`). Os limites das community areas entram no `R/00_baixar.R` nessa fase; o cálculo usa o pacote `sf`, com projeção EPSG:3435, e cria as colunas `dentro_chicago` e `community_area`.
+
+---
+
+## D9 — População da métrica principal
+
+**Tipo:** definição
+
+**Pergunta:** que tipos de inspeção entram na taxa de reprovação "oficial" do projeto?
+
+**Opções:**
+- A) Todas as inspeções conclusivas
+- B) Só rotina
+- C) Rotina como métrica principal; reclamação e licença reportadas à parte; reinspeção fora de qualquer taxa agregada
+
+**Escolha:** C.
+
+**Justificativa:** os tipos de inspeção não são amostras comparáveis da mesma população.
+- **Reclamação** só acontece quando alguém suspeita de um problema, e tende a inflar a taxa.
+- **Reinspeção** só acontece depois de Fail ou PwC, então está condicionada ao desfecho anterior.
+- **Licença** é feita antes de o estabelecimento abrir.
+- **Rotina** (canvass) é, pela descrição oficial, o tipo mais comum, feito com frequência ligada ao risco. É o que mais se aproxima de uma amostra dos estabelecimentos em funcionamento.
+
+Misturar os tipos (A) faria comparações como "restaurante × mercado" refletirem quem recebe mais reclamações. B descartaria informação útil: a diferença entre rotina e reclamação é, em si, um resultado operacional.
+
+**Consequência:** a taxa principal deixa de ser os 22,7% do inventário, que misturam todos os tipos. A população da métrica principal tem 59.762 inspeções de rotina conclusivas na janela, 49,1% das 121.754 conclusivas. Isso é suficiente para todas as comparações pré-especificadas da D10.
+
+**Implementação:** nas análises, `filter(dentro_janela, avaliou_condicoes, tipo_inspecao == "Rotina")` para a métrica principal.
+
+---
+
+## D10 — Incerteza e comparações
+
+**Tipo:** definição (método)
+
+**Pergunta:** como medir a incerteza e evitar conclusões frágeis?
+
+**Escolha:**
+1. **Intervalos de confiança de 95% por bootstrap por estabelecimento:** reamostrando `estab_id`, com 1.000 réplicas e `set.seed(2026)`. As inspeções do mesmo estabelecimento não são independentes, e um intervalo de Wilson sobre inspeções subestimaria a incerteza. Linhas sem `estab_id` entram como estabelecimentos de uma inspeção só.
+2. **Diferenças em pontos percentuais, com IC,** como resultado principal das comparações. Com centenas de milhares de linhas, quase qualquer diferença é "significativa". O p-valor é secundário; o que se interpreta é o tamanho do efeito (diferença em p.p., V de Cramér).
+3. **n mínimo de 100 inspeções** para reportar a taxa de um grupo; abaixo disso, a tabela mostra "n insuficiente". Na análise espacial, as taxas por área usam suavização Bayes empírica.
+4. **Comparações pré-especificadas:** tipo de estabelecimento, risco, tipo de inspeção (descritivo), ano, mês do ano e community area. Qualquer outra comparação é rotulada como exploratória no relatório.
+
+**Implementação:** função `taxa_com_ic()` em `R/funcoes.R`, usada por todas as análises.
+
+---
+
+## Verificações feitas antes do fechamento
+
+Todas são contagens descritivas e não calculam nenhuma taxa por grupo, então não violam o pré-registro.
+
+| # | O que foi contado | Resultado | Alimenta |
+|---|---|---|---|
+| 1 | Inspeções conclusivas na janela, por tipo de inspeção agrupado | Rotina 59.762; Reinspeção 28.323; Licença 16.816; Reclamação 16.546; Outros 307 | D5, D9 |
+| 2 | Valores de `facility_type` que cobrem 95% das inspeções | 10 (9 tipos reais + vazio) | D5 |
+| 3 | Linhas com risco "All" ou vazio | 90 + 89 | D5 |
+| 4 | Definição que gerou as 798 duplicatas | licença + data + tipo + resultado, só entre licenças válidas | D4 |
+| 5 | Linhas sem licença utilizável | 859 (19 vazias + 840 "0") | D4 |
+| 6 | `violations` vazio entre Pass e entre Fail, pós-2018 | 29,8% × 2,6% | D7 |
+| 7 | Período a que se referem os 16,1% (não conclusivas) e os 21,1% (PwC) | pós-07/2018 | D2, D3 |
+| 8 | Inspeções fora do polígono de Chicago | adiada para a análise espacial: mede o efeito da D8, não altera a regra | D8 |
+
+---
+
+## Fontes
+
+- Dataset: *Food Inspections*, City of Chicago Data Portal, ID `4ijn-s7e5`. <https://data.cityofchicago.org/Health-Human-Services/Food-Inspections/4ijn-s7e5>
+- Descrição dos campos (definições de Results, Risk e Inspection Type), PDF publicado junto com o dataset: <https://data.cityofchicago.org/api/assets/BAD5301B-681A-4202-9D25-51B2CAE672FF>. O documento é anterior a 2018 e usa os termos "critical" e "serious" para as violações.
+- Nota sobre a mudança de procedimento de 01/07/2018, indicada na descrição do dataset: <http://bit.ly/2yWd2JB>
+
+---
+
+## Histórico de mudanças
+
+| Data | Decisão | Mudança | Motivo |
+|---|---|---|---|
+| 07/12/2026 | todas | Versão 1.0 fechada | Verificações 1 a 7 concluídas; a 8 foi adiada para a fase espacial |
