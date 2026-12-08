@@ -67,7 +67,7 @@ Este documento é o **pré-registro** do projeto. As regras foram escritas antes
 
 **Consequência:** 172.783 inspeções da base limpa (54%) ficam marcadas como `pre_2018` e entram só nas séries de volume. As 171 inspeções do mês incompleto ficam fora de tudo. A janela tem 145.111 inspeções.
 
-**Implementação:** `R/02_limpar.R`, seção "D1". Colunas `periodo` ("pre_2018" / "pos_2018") e `dentro_janela` (TRUE se for pós-2018 e até `data_corte`).
+**Implementação:** `R/02_limpar.R`, seção "D1". Colunas `periodo` ("pre_2018" / "pos_2018"), `mes_incompleto` (TRUE se a inspeção for posterior a `data_corte`) e `dentro_janela` (TRUE se for pós-2018 e até `data_corte`). As séries de volume desde 2010 filtram `!mes_incompleto`.
 
 ---
 
@@ -146,7 +146,7 @@ Este documento é o **pré-registro** do projeto. As regras foram escritas antes
 - A unidade C fixa a exposição (uma inspeção por estabelecimento por ano) e elimina esse viés.
 
 **Regras de limpeza:**
-- Licença vazia ou "0" → `estab_id` = NA. Essas 859 linhas (19 vazias e 840 com "0") entram nas taxas por inspeção e ficam fora das análises por estabelecimento (persistência, transições, reinspeção).
+- Licença vazia ou "0" → `estab_id` = NA. Essas 859 linhas da base lida (19 vazias e 840 com "0"; 853 depois da remoção das cópias exatas) entram nas taxas por inspeção e ficam fora das análises por estabelecimento (persistência, transições, reinspeção).
 - Licença com mais de um endereço → mantém a licença como chave e marca `licenca_multi_endereco = TRUE`. Sensibilidade: as análises por estabelecimento são refeitas sem elas.
 - **Cópias exatas:** linhas com todas as colunas iguais, exceto o `inspection_id`, são a mesma inspeção registrada mais de uma vez. Fica a de menor `inspection_id`, comparado como número, e as demais são removidas. São 102 grupos e 112 linhas excedentes (60 delas Out of Business; só 16 no pós-07/2018).
 - **Possíveis duplicatas:** depois da remoção, linhas com licença válida que ainda repetem licença + data + tipo de inspeção + resultado ficam marcadas com `possivel_duplicata = TRUE`, e não são removidas. São 977 linhas em 285 grupos (128 na janela). Sensibilidade: as análises por estabelecimento são refeitas sem elas.
@@ -251,7 +251,7 @@ Risk 1 → Alto; Risk 2 → Médio; Risk 3 → Baixo; "All" (90 linhas) e vazio 
 
 **Consequência:** a distinção entre 0 e NA impede que visitas a estabelecimentos fechados apareçam como "inspeções sem violação".
 
-**Implementação:** `R/02_limpar.R`, seção "D7". A separação do texto em uma linha por violação fica no `R/03_separar_violacoes.R` e usa só o pós-2018.
+**Implementação:** `R/02_limpar.R`, seção "D7". A separação do texto em uma linha por violação fica no `R/03_separar_violacoes.R` e usa só as inspeções conclusivas do pós-2018: 121.887 inspeções, das quais 101.401 têm violação registrada, somando 504.556 violações (número, descrição e comentário do fiscal). As 450 não conclusivas do pós-2018 que trazem texto (No Entry 378, Not Ready 52, Out of Business 20) ficam fora da tabela, pela própria regra: nada foi avaliado. O texto delas continua na base limpa.
 
 ---
 
@@ -357,3 +357,4 @@ Todas são contagens descritivas e não calculam nenhuma taxa por grupo, então 
 | 07/12/2026 | todas | Versão 1.0 fechada | Verificações 1 a 7 concluídas; a 8 foi adiada para a fase espacial |
 | 07/12/2026 | D5 | Mapas de agrupamento revisados; regras da revisão manual registradas na D5 | Os grupos não mudaram. A revisão resolveu tipos combinados, grafias erradas e coincidências de palavra. A distribuição das conclusivas da janela por tipo de inspeção não se alterou. |
 | 07/12/2026 | D4 | Remoção restrita às 112 cópias exatas; os demais grupos da regra original (licença + data + tipo + resultado) passam a ser marcados com `possivel_duplicata`. Números de referência atualizados para a base limpa. | Ao preparar o 02, a verificação 9 mostrou que a regra original removeria 798 linhas, a maioria de inspeções distintas (nomes, endereços ou violações diferentes). Mudança motivada pela qualidade do dado; nenhuma taxa foi calculada. |
+| 07/12/2026 | D1 | Coluna `mes_incompleto` acrescentada à implementação | Sem ela, as séries de volume desde 2010 não teriam como excluir o mês incompleto, como a D1 manda. A regra não mudou. |
