@@ -251,7 +251,7 @@ Risk 1 → Alto; Risk 2 → Médio; Risk 3 → Baixo; "All" (90 linhas) e vazio 
 
 **Consequência:** a distinção entre 0 e NA impede que visitas a estabelecimentos fechados apareçam como "inspeções sem violação".
 
-**Implementação:** `R/02_limpar.R`, seção "D7". A separação do texto em uma linha por violação fica no `R/03_separar_violacoes.R` e usa só as inspeções conclusivas do pós-2018: 121.887 inspeções, das quais 101.401 têm violação registrada, somando 504.556 violações (número, descrição e comentário do fiscal). As 450 não conclusivas do pós-2018 que trazem texto (No Entry 378, Not Ready 52, Out of Business 20) ficam fora da tabela, pela própria regra: nada foi avaliado. O texto delas continua na base limpa.
+**Implementação:** `R/02_limpar.R`, seção "D7". `n_violacoes` conta itens distintos do catálogo: quando o mesmo número aparece mais de uma vez na inspeção (observações diferentes do mesmo item), ele conta uma vez só. A separação do texto em uma linha por violação fica no `R/03_separar_violacoes.R` e usa só as inspeções conclusivas do pós-2018: 121.887 inspeções, das quais 101.401 têm violação registrada, somando 504.556 observações (número, descrição e comentário do fiscal) em 445.789 itens distintos. As 450 não conclusivas do pós-2018 que trazem texto (No Entry 378, Not Ready 52, Out of Business 20) ficam fora da tabela, pela própria regra: nada foi avaliado. O texto delas continua na base limpa.
 
 ---
 

@@ -108,8 +108,10 @@ catalogo <- violacoes %>%
   distinct(numero, descricao)
 
 stopifnot(
-  "total de linhas difere da soma de n_violacoes do 02_limpar.R" =
-    nrow(violacoes) == sum(conclusivas$n_violacoes),
+  # n_violacoes (02_limpar.R) conta itens distintos: tem que bater com
+  # os pares inspeção + número desta tabela.
+  "itens distintos diferem da soma de n_violacoes do 02_limpar.R" =
+    nrow(distinct(violacoes, inspection_id, numero)) == sum(conclusivas$n_violacoes),
   "inspection_id + ordem repetido" =
     nrow(distinct(violacoes, inspection_id, ordem)) == nrow(violacoes),
   "inspeções com violação não batem com as de texto preenchido" =
@@ -123,7 +125,9 @@ stopifnot(
 # ---- 6. Funil e salvar ----------------------------------------
 funil <- funil %>%
   add_row(etapa = "Violações registradas (linhas da tabela)",
-          linhas = nrow(violacoes))
+          linhas = nrow(violacoes)) %>%
+  add_row(etapa = "Itens distintos (soma de n_violacoes)",
+          linhas = sum(conclusivas$n_violacoes))
 
 dir.create("dados/processados", recursive = TRUE, showWarnings = FALSE)
 saveRDS(violacoes, "dados/processados/violacoes.rds")

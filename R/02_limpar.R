@@ -253,14 +253,23 @@ inspecoes <- inspecoes %>%
 
 # ---- 10. D7: violações — ver notas/decisoes.md ----------------
 # Conclusiva sem texto = 0 violações. Não conclusiva = NA, porque
-# nada foi avaliado. As violações são separadas por " | ", então o
-# total é o número de separadores mais um.
+# nada foi avaliado.
+# n_violacoes conta ITENS DISTINTOS do catálogo. As violações vêm
+# separadas por " | " e cada uma começa com "número. ". O mesmo número
+# pode aparecer mais de uma vez na mesma inspeção (ex.: duas
+# observações no item 55); ele conta uma vez só. Contar observações
+# dependeria do jeito de registrar, que muda ao longo do tempo.
+contar_itens <- function(texto) {
+  pecas <- str_split(texto, fixed(" | "))
+  vapply(pecas, function(p) n_distinct(str_extract(p, "^\\d+")), integer(1))
+}
+
 inspecoes <- inspecoes %>%
   mutate(
     n_violacoes = case_when(
       !avaliou_condicoes  ~ NA_integer_,
       is.na(violations)   ~ 0L,
-      TRUE                ~ str_count(violations, fixed(" | ")) + 1L
+      TRUE                ~ contar_itens(violations)
     ),
     fail_sem_violacao = resultado == "Fail" & is.na(violations)
   )
