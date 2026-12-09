@@ -1,0 +1,48 @@
+bloco,decisao,verificacao,problemas,gravidade,status
+A. Origem,-,CSV mais recente está no log: food_inspections_2026-11-09.csv,0,erro,ok
+A. Origem,-,MD5 do CSV igual ao do log (arquivo íntegro),0,erro,ok
+A. Origem,-,inspeções com data depois do download ou antes de 2010,0,erro,ok
+B. Cadeia,-,"inspecoes_lidas.rds mais novo que food_inspections_2026-11-09.csv (senão, rode do 01_ler.R em diante)",0,erro,ok
+B. Cadeia,-,"inspecoes_limpas.rds mais novo que inspecoes_lidas.rds (senão, rode do 02_limpar.R em diante)",0,erro,ok
+B. Cadeia,-,"violacoes.rds mais novo que inspecoes_limpas.rds (senão, rode do 03_separar_violacoes.R em diante)",0,erro,ok
+B. Cadeia,-,"inspecoes.duckdb mais novo que violacoes.rds (senão, rode do 04_banco.R em diante)",0,erro,ok
+B. Cadeia,-,inspecoes no banco = inspecoes_limpas.rds,0,erro,ok
+B. Cadeia,-,violacoes no banco = violacoes.rds,0,erro,ok
+B. Cadeia,-,funil_limpeza.csv: Linhas lidas confere com o banco,0,erro,ok
+B. Cadeia,-,funil_limpeza.csv: Após remover cópias exatas (D4) confere com o banco,0,erro,ok
+B. Cadeia,-,funil_limpeza.csv: Dentro da janela (D1) confere com o banco,0,erro,ok
+B. Cadeia,-,funil_limpeza.csv: Conclusivas na janela (D2) confere com o banco,0,erro,ok
+B. Cadeia,-,funil_limpeza.csv: Rotina conclusiva na janela (D9) confere com o banco,0,erro,ok
+B. Cadeia,-,funil_violacoes.csv: Inspeções pós-07/2018 (D1) confere com o banco,0,erro,ok
+B. Cadeia,-,funil_violacoes.csv: Conclusivas (D7) confere com o banco,0,erro,ok
+B. Cadeia,-,funil_violacoes.csv: Conclusivas com violação registrada confere com o banco,0,erro,ok
+B. Cadeia,-,funil_violacoes.csv: Violações registradas (linhas da tabela) confere com o banco,0,erro,ok
+B. Cadeia,-,funil_violacoes.csv: Itens distintos (soma de n_violacoes) confere com o banco,0,erro,ok
+C. Regras,D1,periodo coerente com a data,0,erro,ok
+C. Regras,D1,mes_incompleto = inspeção depois da data de corte,0,erro,ok
+C. Regras,D1,dentro_janela = de 01/07/2018 até a data de corte,0,erro,ok
+C. Regras,D1,data de corte do banco = regra da D1 recalculada em R,0,erro,ok
+C. Regras,D2,resultado é uma das 7 categorias conhecidas,0,erro,ok
+C. Regras,D2,"avaliou_condicoes = Pass, Pass w/ Conditions ou Fail",0,erro,ok
+C. Regras,D3,reprovou e nao_conforme coerentes com o resultado,0,erro,ok
+C. Regras,D4,"nenhuma cópia exata (grupos de linhas iguais, exceto o ID)",0,erro,ok
+C. Regras,D4,"estab_id = licença, ou NULL se a licença é vazia ou ""0""",0,erro,ok
+C. Regras,D4,possivel_duplicata recalculada (licença + data + tipo + resultado),0,erro,ok
+C. Regras,D4,licenca_multi_endereco recalculada,0,erro,ok
+C. Regras,D5,grupo_estabelecimento = mapa_facility_type.csv atual,0,erro,ok
+C. Regras,D5,tipo_inspecao = mapa_inspection_type.csv atual,0,erro,ok
+C. Regras,D5,risco coerente com risk,0,erro,ok
+C. Regras,D5,suspeita_intoxicacao = FOOD POISONING ou SFP no tipo,0,erro,ok
+C. Regras,D6,toda reinspeção com licença aparece uma vez na view,0,erro,ok
+C. Regras,D6,ligação refeita por outro caminho bate com a view (origem e motivo),0,erro,ok
+C. Regras,D6,origem_nao_identificada = sem id_origem = com motivo,0,erro,ok
+C. Regras,D6,N recalculado em R = N do banco (SQL),0,erro,ok
+C. Regras,D6,N entre 1 e 180 dias,0,erro,ok
+C. Regras,D7,violações só de inspeções conclusivas do pós-2018,0,erro,ok
+C. Regras,D7,n_violacoes = itens distintos da tabela violacoes (pós-2018),0,erro,ok
+C. Regras,D7,n_violacoes = itens distintos recontados do texto,0,erro,ok
+C. Regras,D7,n_violacoes: NULL se não conclusiva; 0 se conclusiva sem texto,0,erro,ok
+C. Regras,D7,fail_sem_violacao = Fail sem texto de violação,0,erro,ok
+D. Plausibilidade,-,coordenadas fora de uma caixa larga em volta de Chicago,0,aviso,ok
+D. Plausibilidade,-,meses completos com menos da metade da mediana (fora a pandemia),0,aviso,ok
+D. Plausibilidade,-,meses que mudaram mais de 1% ou sumiram desde a última validação,0,aviso,ok
