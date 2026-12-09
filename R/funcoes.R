@@ -1,0 +1,231 @@
+# =============================================================
+# funcoes.R
+# Objetivo: funções usadas por todas as análises.
+#           taxa_com_ic(): taxa com intervalo de confiança por
+#           bootstrap por estabelecimento, como manda a D10.
+# Uso:      source("R/funcoes.R") no início de cada análise.
+# Regra:    a função recebe os dados JÁ filtrados pela análise
+#           (D1, D2, D9). Ela não escolhe população: só calcula.
+# =============================================================
+
+library(dplyr)
+
+# ---- taxa_com_ic() --------------------------------------------
+# Taxa de um desfecho 0/1 (ex.: reprovou), por grupo, com intervalo
+# de confiança por bootstrap por estabelecimento (D10).
+#
+# Por que por estabelecimento: as inspeções do mesmo estabelecimento
+# não são independentes. Na população principal (D9) são 59.760
+# inspeções em 16.424 estabelecimentos, 3,6 por estabelecimento em
+# média e até 153. Um intervalo que trata cada inspeção como
+# independente (ex.: Wilson) sai estreito demais.
+#
+# Como funciona o bootstrap: cada réplica sorteia estabelecimentos,
+# com reposição, até ter o mesmo número de estabelecimentos dos
+# dados, e recalcula a taxa. O estabelecimento sorteado entra com
+# TODAS as suas inspeções; sorteado duas vezes, conta duas vezes.
+# O intervalo de 95% vai do percentil 2,5% ao 97,5% das réplicas
+# (método percentil).
+#
+# Argumentos:
+#   dados       inspeções já filtradas; precisa da coluna estab_id
+#   desfecho    nome da coluna 0/1, entre aspas (ex.: "reprovou")
+#   grupo       nome da coluna de grupo, entre aspas; NULL = taxa geral
+#   referencia  valor do grupo usado como base das diferenças (ex.:
+#               "Restaurante"); NULL = sem diferenças
+#   n_replicas, semente, nivel, n_minimo: valores fixados pela D10
+#
+# Devolve uma tabela com uma linha por grupo:
+#   n                       inspeções do grupo
+#   n_estab                 estabelecimentos distintos do grupo
+#   eventos                 inspeções com desfecho = 1
+#   taxa_pct                taxa, em %
+#   ic_inf_pct, ic_sup_pct  intervalo de confiança, em %
+#   dif_pp, dif_ic_inf_pp, dif_ic_sup_pp
+#                           diferença para a referência, em pontos
+#                           percentuais, com IC (só com referencia)
+#   nota                    "n insuficiente" ou "referência"
+# Grupo com menos de n_minimo inspeções não tem taxa, eventos nem IC
+# reportados (D10): com n pequeno, os eventos já revelariam a taxa.
+taxa_com_ic <- function(dados, desfecho, grupo = NULL, referencia = NULL,
+                        n_replicas = 1000, semente = 2026,
+                        nivel = 0.95, n_minimo = 100) {
+
+  # ---- 1. Conferir a entrada ----------------------------------
+  faltando <- setdiff(c(desfecho, grupo, "estab_id"), names(dados))
+  if (length(faltando) > 0) {
+    stop("Coluna(s) não encontrada(s): ", paste(faltando, collapse = ", "))
+  }
+  if (nrow(dados) == 0) {
+    stop("Os dados estão vazios: confira os filtros da análise.")
+  }
+
+  y <- dados[[desfecho]]
+
+  # NA no desfecho quase sempre é inspeção não conclusiva que passou
+  # pelo filtro. Em vez de descartar em silêncio, a função para: a
+  # análise tem de filtrar avaliou_condicoes de forma explícita (D2).
+  if (anyNA(y)) {
+    stop("'", desfecho, "' tem NA. A taxa só usa inspeções conclusivas: ",
+         "filtre avaliou_condicoes antes (D2).")
+  }
+  if (!all(y %in% c(0, 1))) {
+    stop("'", desfecho, "' só pode valer 0 ou 1.")
+  }
+  if (!is.null(referencia) && is.null(grupo)) {
+    stop("referencia só faz sentido quando há um grupo.")
+  }
+
+  # ---- 2. Tabela de trabalho ----------------------------------
+  # Inspeção sem licença vira um "estabelecimento" de uma inspeção só
+  # (D10). O prefixo não colide com nenhuma licença, que só tem dígitos.
+  estab <- dados$estab_id
+  sem_licenca <- is.na(estab)
+  estab[sem_licenca] <- paste0("sem_licenca_", seq_len(sum(sem_licenca)))
+
+  base <- tibble(
+    estab = estab,
+    grupo = if (is.null(grupo)) "Total" else dados[[grupo]],
+    y     = as.numeric(y)
+  )
+
+  # Estimativa pontual: a taxa observada em cada grupo.
+  resumo <- base %>%
+    group_by(grupo) %>%
+    summarise(
+      n       = n(),
+      n_estab = n_distinct(estab),
+      eventos = sum(y),
+      .groups = "drop"
+    )
+
+  # Para o bootstrap, os dados são resumidos em estabelecimento x grupo:
+  # de 59.760 linhas para no máximo uma por par. Sortear um
+  # estabelecimento passa a ser só dar peso a essas linhas.
+  # na.last = TRUE: um grupo NA, se existir, também ganha um índice.
+  grupos <- sort(unique(base$grupo), na.last = TRUE)
+
+  por_estab <- base %>%
+    group_by(estab, grupo) %>%
+    summarise(eventos = sum(y), n = n(), .groups = "drop") %>%
+    mutate(
+      i_estab = match(estab, unique(estab)),
+      i_grupo = match(grupo, grupos)
+    )
+
+  n_e <- max(por_estab$i_estab)
+
+  # ---- 3. Bootstrap por estabelecimento -----------------------
+  # tabulate(sample.int(...)) conta quantas vezes cada estabelecimento
+  # foi sorteado: 0, 1, 2... Essa contagem é o peso dele na réplica.
+  # rowsum() soma eventos e inspeções ponderados dentro de cada grupo.
+  # Um grupo que não recebe nenhum estabelecimento numa réplica fica
+  # com 0/0 = NaN, e essa réplica é ignorada no intervalo dele.
+  #
+  # Todos os grupos usam o MESMO sorteio em cada réplica. Assim, quando
+  # um estabelecimento aparece em dois grupos (ex.: dois anos), a
+  # ligação entre eles é preservada, e o IC da diferença sai certo.
+  #
+  # withr::with_seed(): a semente da D10 vale só aqui dentro. O mesmo
+  # pedido dá sempre o mesmo resultado, não importa o que rodou antes,
+  # e o gerador aleatório do resto da análise não é alterado.
+  replicas <- withr::with_seed(semente, {
+    m <- matrix(NA_real_, nrow = n_replicas, ncol = length(grupos))
+    for (b in seq_len(n_replicas)) {
+      sorteio   <- tabulate(sample.int(n_e, n_e, replace = TRUE), nbins = n_e)
+      peso      <- sorteio[por_estab$i_estab]
+      eventos_b <- rowsum(peso * por_estab$eventos, por_estab$i_grupo)
+      n_b       <- rowsum(peso * por_estab$n, por_estab$i_grupo)
+      m[b, ]    <- eventos_b[, 1] / n_b[, 1]
+    }
+    m
+  })
+
+  # ---- 4. Intervalos ------------------------------------------
+  alfa  <- 1 - nivel
+  probs <- c(alfa / 2, 1 - alfa / 2)
+
+  limites <- apply(replicas, 2, quantile, probs = probs,
+                   na.rm = TRUE, names = FALSE)
+
+  ic <- tibble(
+    grupo           = grupos,
+    ic_inf          = limites[1, ],
+    ic_sup          = limites[2, ],
+    replicas_vazias = colSums(is.na(replicas))
+  )
+
+  resultado <- resumo %>%
+    left_join(ic, by = "grupo") %>%
+    mutate(
+      suficiente = n >= n_minimo,
+      taxa_pct   = if_else(suficiente, 100 * eventos / n, NA_real_),
+      ic_inf_pct = if_else(suficiente, 100 * ic_inf, NA_real_),
+      ic_sup_pct = if_else(suficiente, 100 * ic_sup, NA_real_),
+      eventos    = if_else(suficiente, eventos, NA_real_),
+      nota       = if_else(suficiente, NA_character_, "n insuficiente")
+    )
+
+  # Grupo reportado que ficou vazio em alguma réplica tem pouquíssimos
+  # estabelecimentos: o intervalo dele é pouco confiável.
+  instaveis <- resultado$grupo[resultado$suficiente & resultado$replicas_vazias > 0]
+  if (length(instaveis) > 0) {
+    warning("Grupo(s) sem nenhuma inspeção em parte das réplicas ",
+            "(poucos estabelecimentos; IC pouco confiável): ",
+            paste(instaveis, collapse = ", "))
+  }
+
+  # ---- 5. Diferenças para a referência (D10) ------------------
+  # A diferença é calculada dentro de cada réplica (grupo menos
+  # referência, no mesmo sorteio) e o IC sai dos percentis dessas
+  # diferenças. Não é a diferença entre os ICs de cada grupo.
+  colunas_dif <- character(0)
+
+  if (!is.null(referencia)) {
+    j <- match(referencia, grupos)
+    if (is.na(j)) {
+      stop("A referência '", referencia, "' não existe na coluna ", grupo, ".")
+    }
+    linha_ref <- which(resultado$grupo == referencia)
+    if (!resultado$suficiente[linha_ref]) {
+      stop("A referência '", referencia, "' tem menos de ", n_minimo,
+           " inspeções: escolha outra.")
+    }
+
+    # sweep(..., 1, ...): em cada réplica (linha), subtrai a taxa da
+    # referência daquela mesma réplica de todos os grupos.
+    dif_replicas <- 100 * sweep(replicas, 1, replicas[, j])
+    limites_dif  <- apply(dif_replicas, 2, quantile, probs = probs,
+                          na.rm = TRUE, names = FALSE)
+
+    taxa_ref <- resultado$taxa_pct[linha_ref]
+
+    resultado <- resultado %>%
+      left_join(tibble(grupo         = grupos,
+                       dif_ic_inf_pp = limites_dif[1, ],
+                       dif_ic_sup_pp = limites_dif[2, ]),
+                by = "grupo") %>%
+      mutate(
+        eh_ref        = row_number() == linha_ref,
+        dif_pp        = if_else(suficiente, taxa_pct - taxa_ref, NA_real_),
+        dif_ic_inf_pp = if_else(suficiente & !eh_ref, dif_ic_inf_pp, NA_real_),
+        dif_ic_sup_pp = if_else(suficiente & !eh_ref, dif_ic_sup_pp, NA_real_),
+        nota          = if_else(eh_ref, "referência", nota)
+      )
+
+    colunas_dif <- c("dif_pp", "dif_ic_inf_pp", "dif_ic_sup_pp")
+  }
+
+  # ---- 6. Saída -----------------------------------------------
+  resultado <- resultado %>%
+    select(grupo, n, n_estab, eventos, taxa_pct, ic_inf_pct, ic_sup_pct,
+           all_of(colunas_dif), nota)
+
+  # A coluna de grupo volta com o nome original (ex.: risco), para a
+  # tabela poder ser juntada a outras.
+  if (!is.null(grupo)) {
+    names(resultado)[names(resultado) == "grupo"] <- grupo
+  }
+
+  resultado
+}

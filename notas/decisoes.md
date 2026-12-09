@@ -326,7 +326,11 @@ Misturar os tipos (A) faria comparações como "restaurante × mercado" refletir
 3. **n mínimo de 100 inspeções** para reportar a taxa de um grupo; abaixo disso, a tabela mostra "n insuficiente". Na análise espacial, as taxas por área usam suavização Bayes empírica.
 4. **Comparações pré-especificadas:** tipo de estabelecimento, risco, tipo de inspeção (descritivo), ano, mês do ano e community area. Qualquer outra comparação é rotulada como exploratória no relatório.
 
-**Implementação:** função `taxa_com_ic()` em `R/funcoes.R`, usada por todas as análises.
+**Implementação:** função `taxa_com_ic()` em `R/funcoes.R`, usada por todas as análises. Detalhes fixados antes de qualquer taxa real:
+- Intervalo pelo método percentil (2,5% e 97,5% das 1.000 réplicas). Em cada réplica, todos os grupos usam o mesmo sorteio de estabelecimentos. Por isso, a diferença para o grupo de referência é calculada dentro de cada réplica, e o IC dela respeita os estabelecimentos que aparecem nos dois grupos (por exemplo, em dois anos).
+- A função recebe os dados já filtrados pela análise e para com erro se o desfecho tiver NA. Isso força o filtro explícito de `avaliou_condicoes` (D2), em vez de descartar linhas em silêncio.
+- Grupo com menos de 100 inspeções não tem taxa, eventos nem IC reportados, porque os eventos com n pequeno já revelariam a taxa. A tabela mostra o n, o número de estabelecimentos e a nota "n insuficiente".
+- Validação com dados simulados (300 estabelecimentos, 3,6 inspeções cada, como na D9; 400 repetições): o IC de 95% cobriu o valor verdadeiro em 95,2% e 96,5% das vezes, em dois níveis de agrupamento. O intervalo de Wilson cobriu 91,8% e 88,2%. Para uma diferença de +5 p.p. entre dois anos com os mesmos estabelecimentos, a cobertura foi de 94,2%.
 
 ---
 
