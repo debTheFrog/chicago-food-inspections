@@ -19,7 +19,7 @@ Este documento é o **pré-registro** do projeto. As regras foram escritas antes
 | D3 Pass w/ Conditions | Desfecho principal: Fail × (Pass + PwC). Secundário: (Fail + PwC) × Pass | definida |
 | D4 Estabelecimento | Chave = licença limpa; métrica principal por inspeção; por estabelecimento = 1ª rotina do ano; só cópias exatas são removidas | definida (revisada) |
 | D5 Agrupamentos | Tabelas de correspondência em CSV, por significado regulatório, nunca pela taxa | definida |
-| D6 Reinspeção ↔ Fail | Liga à última inspeção conclusiva anterior do mesmo estabelecimento, dentro de N dias | provisória: N definido no SQL |
+| D6 Reinspeção ↔ Fail | Liga à última inspeção conclusiva anterior do mesmo estabelecimento, dentro de N = 36 dias | definida |
 | D7 Violações vazias | Conclusiva sem texto = 0 violações; não conclusiva = NA; Fail sem violação fica marcado | definida |
 | D8 Localização | Ponto-no-polígono das community areas, só na análise espacial | definida |
 | D9 População da métrica | Taxa principal só com inspeções de rotina; reclamação e licença à parte; reinspeção nunca em taxa agregada | definida |
@@ -222,17 +222,23 @@ Risk 1 → Alto; Risk 2 → Médio; Risk 3 → Baixo; "All" (90 linhas) e vazio 
 
 ## D6 — Ligação reinspeção ↔ Fail
 
-**Tipo:** identidade · **PROVISÓRIA: revisar na fase do SQL**
+**Tipo:** identidade · definida na fase do SQL (era provisória)
 
 **Pergunta:** a qual inspeção anterior cada reinspeção se refere?
 
-**Escolha provisória:** a reinspeção se liga à **última inspeção conclusiva anterior** do mesmo `estab_id`, se essa inspeção for Fail ou Pass w/ Conditions e tiver ocorrido até **N dias** antes. Se houver dois Fail antes, vale o mais recente. Uma reinspeção sem origem encontrada fica marcada como `origem_nao_identificada`.
+**Escolha:** a reinspeção se liga à **última inspeção conclusiva anterior** do mesmo `estab_id`, se essa inspeção for Fail ou Pass w/ Conditions e tiver ocorrido até **N dias** antes. Se houver dois Fail antes, vale o mais recente. Uma reinspeção sem origem encontrada fica marcada como `origem_nao_identificada`.
 
 **Como N será definido:** pelo percentil 95 da distribuição dos intervalos "Fail → próxima inspeção do mesmo estabelecimento", calculada no SQL, com teto de 180 dias. O valor encontrado será registrado no "Histórico de mudanças" antes de qualquer análise operacional.
 
 **Por que provisória é aceitável:** N é uma escala de tempo, não uma taxa. Ele é definido pela distribuição dos intervalos, sem olhar resultados por grupo, então não abre espaço para escolher o N "que dá a melhor história".
 
-**Implementação:** `sql/02_views_operacionais.sql`, com funções de janela `LAG` / `LEAD` por `estab_id`.
+**Censura à direita:** só entram no cálculo os Fails da janela ocorridos até 180 dias antes de `data_corte`. Um Fail recente ainda não teve tempo de receber a próxima visita, e incluí-lo deixaria só os retornos rápidos, puxando o percentil para baixo.
+
+**Ordem no mesmo dia:** 2.008 pares estabelecimento + dia têm duas ou mais inspeções. A ordem é data e, no mesmo dia, `inspection_id`. O ID não é perfeitamente cronológico entre dias diferentes, mas dentro do mesmo dia é a única informação disponível: a ordem é presumida.
+
+**Resultado nesta versão dos dados:** 26.160 Fails usados (101 sem inspeção seguinte). Mediana de 7 dias até a próxima inspeção, percentil 90 de 18 e percentil 95 de 36 dias. **N = 36 dias** (abaixo do teto de 180). O valor é estável à regra de censura: 35 dias sem restrição e 37 exigindo 365 dias. A janela tem 28.665 reinspeções. 78 não têm licença válida e ficam fora da ligação, como manda a D4. Das 28.587 restantes, 27.229 ficam ligadas a uma origem. As demais ficam com `origem_nao_identificada`: 1.061 porque a conclusiva anterior foi há mais de N dias, 256 porque ela foi Pass e 41 porque não há conclusiva anterior.
+
+**Implementação:** `sql/02_views_operacionais.sql`. A view `inspecoes_sequencia` usa `LAG` / `LEAD` por `estab_id`; a tabela `parametros_d6` guarda o N; a view `reinspecoes_origem` usa `LAST_VALUE(... IGNORE NULLS)` para achar a última conclusiva anterior e registra o motivo quando não há origem. Como `data_corte`, o N é recalculado a cada download, pela mesma regra.
 
 ---
 
@@ -358,3 +364,4 @@ Todas são contagens descritivas e não calculam nenhuma taxa por grupo, então 
 | 07/12/2026 | D5 | Mapas de agrupamento revisados; regras da revisão manual registradas na D5 | Os grupos não mudaram. A revisão resolveu tipos combinados, grafias erradas e coincidências de palavra. A distribuição das conclusivas da janela por tipo de inspeção não se alterou. |
 | 07/12/2026 | D4 | Remoção restrita às 112 cópias exatas; os demais grupos da regra original (licença + data + tipo + resultado) passam a ser marcados com `possivel_duplicata`. Números de referência atualizados para a base limpa. | Ao preparar o 02, a verificação 9 mostrou que a regra original removeria 798 linhas, a maioria de inspeções distintas (nomes, endereços ou violações diferentes). Mudança motivada pela qualidade do dado; nenhuma taxa foi calculada. |
 | 07/12/2026 | D1 | Coluna `mes_incompleto` acrescentada à implementação | Sem ela, as séries de volume desde 2010 não teriam como excluir o mês incompleto, como a D1 manda. A regra não mudou. |
+| 09/12/2026 | D6 | Deixa de ser provisória: N = 36 dias. Cálculo restrito a Fails ocorridos até 180 dias antes de `data_corte`; desempate no mesmo dia pelo `inspection_id` | Registro previsto na própria D6, feito antes de qualquer análise operacional. A restrição corrige a censura à direita e muda o N em 1 dia (35 → 36). Nenhuma taxa foi calculada. |
