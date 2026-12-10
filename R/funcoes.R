@@ -3,6 +3,7 @@
 # Objetivo: funções usadas por todas as análises.
 #           taxa_com_ic(): taxa com intervalo de confiança por
 #           bootstrap por estabelecimento, como manda a D10.
+#           v_cramer(): tamanho do efeito de um agrupamento (D10).
 # Uso:      source("R/funcoes.R") no início de cada análise.
 # Regra:    a função recebe os dados JÁ filtrados pela análise
 #           (D1, D2, D9). Ela não escolhe população: só calcula.
@@ -228,4 +229,59 @@ taxa_com_ic <- function(dados, desfecho, grupo = NULL, referencia = NULL,
   }
 
   resultado
+}
+
+# ---- v_cramer() -----------------------------------------------
+# V de Cramér entre um grupo e um desfecho 0/1: o tamanho do efeito
+# em um número só, de 0 (todos os grupos com a mesma taxa) a 1 (o
+# grupo determina o desfecho). A D10 o usa ao lado das diferenças em
+# pontos percentuais.
+#
+# Fórmula: V = raiz(qui² / (n * (min(linhas, colunas) - 1))). Com o
+# desfecho 0/1 a tabela tem 2 colunas, então V = raiz(qui² / n).
+#
+# Leitura: com desfecho 0/1, qui²/n é exatamente a fração da variância
+# do desfecho explicada pelo grupo:
+#   qui²/n = soma dos grupos de (n_g / n) * (p_g - p)^2 / (p * (1 - p))
+# O numerador é a variância entre as taxas dos grupos; o denominador,
+# a variância do desfecho. Logo V² é a parte explicada: V = 0,10 quer
+# dizer que o grupo explica 1% da variância.
+#
+# Só entram os grupos com n >= n_minimo, os mesmos que têm taxa na
+# tabela (D10). Assim V resume exatamente os grupos reportados.
+#
+# Sem IC: V é um resumo secundário. A incerteza das comparações está
+# nas diferenças com IC da taxa_com_ic().
+#
+# Devolve uma linha: grupos usados, n usado, v e v2_pct (V² em %).
+v_cramer <- function(dados, desfecho, grupo, n_minimo = 100) {
+
+  faltando <- setdiff(c(desfecho, grupo), names(dados))
+  if (length(faltando) > 0) {
+    stop("Coluna(s) não encontrada(s): ", paste(faltando, collapse = ", "))
+  }
+  y <- dados[[desfecho]]
+  if (anyNA(y)) {
+    stop("'", desfecho, "' tem NA: filtre avaliou_condicoes antes (D2).")
+  }
+  if (!all(y %in% c(0, 1))) stop("'", desfecho, "' só pode valer 0 ou 1.")
+
+  por_grupo <- tibble(grupo = dados[[grupo]], y = as.numeric(y)) %>%
+    group_by(grupo) %>%
+    summarise(n = n(), p = mean(y), .groups = "drop") %>%
+    filter(n >= n_minimo)
+
+  if (nrow(por_grupo) < 2) {
+    stop("O V de Cramér precisa de pelo menos 2 grupos com ", n_minimo,
+         " inspeções ou mais.")
+  }
+
+  n <- sum(por_grupo$n)
+  p <- sum(por_grupo$n * por_grupo$p) / n     # taxa geral dos grupos usados
+  if (p == 0 || p == 1) stop("O desfecho não varia: o V não está definido.")
+
+  qui2_sobre_n <- sum(por_grupo$n / n * (por_grupo$p - p)^2) / (p * (1 - p))
+
+  tibble(grupos = nrow(por_grupo), n = n,
+         v = sqrt(qui2_sobre_n), v2_pct = 100 * qui2_sobre_n)
 }

@@ -1,0 +1,915 @@
+---
+title: "Análise descritiva"
+subtitle: "Taxa de reprovação nas inspeções de rotina — Food Inspections, City of Chicago"
+lang: pt
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-fold: true
+    code-summary: "Código"
+    fig-width: 8
+    fig-height: 4
+knitr:
+  opts_chunk:
+    message: false   # mensagens de pacotes não entram no documento
+    warning: true    # os avisos da taxa_com_ic() (IC instável) precisam aparecer
+---
+
+Este documento calcula as primeiras taxas reais do projeto. Tudo o que ele calcula, e como os resultados são lidos, foi definido **antes da primeira renderização**: as regras vêm de `notas/decisoes.md` (D1 a D10) e do quadro "Como ler" abaixo. A seção de achados é gerada a partir dos números, sem texto escrito à mão. A seção 8, de interpretação, foi escrita depois da primeira renderização, lendo esses resultados.
+
+::: {.callout-important title="Como ler este documento"}
+- **Desfecho principal:** reprovação, isto é, Fail contra Pass e Pass w/ Conditions (D3). **Secundário:** não conformidade, Fail ou Pass w/ Conditions contra Pass. Os dois usam a mesma população e o mesmo denominador.
+- **População:** inspeções de rotina conclusivas, de 01/07/2018 até a data de corte (D1, D2, D9).
+- **Incerteza:** intervalo de confiança (IC) de 95% por bootstrap por estabelecimento, com 1.000 réplicas (D10). As comparações são diferenças em pontos percentuais (p.p.) para um grupo de referência, também com IC.
+- **O que se interpreta** é o tamanho da diferença e o seu IC, e não "significativo ou não". Um IC que inclui o zero quer dizer que os dados não distinguem a diferença de zero, e não que os grupos são iguais.
+- **Sem leitura causal:** uma diferença entre grupos descreve os grupos; ela não diz o que a causa.
+- **Taxa por inspeção:** estabelecimentos visitados mais vezes pesam mais dentro do seu grupo. A seção 4 repete as comparações de tipo e de risco com uma inspeção por estabelecimento por ano (unidade C da D4).
+- **Referência de cada comparação**, fixada antes de ver as taxas: o grupo com mais inspeções; no ano, 2019, o primeiro ano completo da janela e anterior à pandemia. A referência muda só contra quem as diferenças são mostradas, nunca as taxas.
+- **n mínimo:** grupos com menos de 100 inspeções aparecem como "n insuficiente", sem taxa (D10).
+- **Comparações pré-especificadas (D10):** tipo de estabelecimento, risco, tipo de inspeção (descritiva), ano e mês do ano. A community area fica na análise espacial. Qualquer outra comparação seria rotulada como exploratória; este documento não tem nenhuma.
+:::
+
+```{r}
+#| label: preparacao
+
+library(dplyr)
+library(ggplot2)
+
+source("../R/funcoes.R")         # taxa_com_ic(), v_cramer()
+source("../R/tema_graficos.R")   # tema, cores, rótulos, grafico_taxas()
+theme_set(theme_projeto())
+options(knitr.kable.NA = "")
+
+arq_limpas    <- "../dados/processados/inspecoes_limpas.rds"
+arq_violacoes <- "../dados/processados/violacoes.rds"
+arq_validacao <- "../notas/validacao.csv"
+
+# ---- Trava: só analisa uma base que passou no 05_validar.R ----
+validacao <- readr::read_csv(arq_validacao, show_col_types = FALSE)
+falhas <- sum(startsWith(validacao$status, "FALHOU"))
+if (falhas > 0) {
+  stop("A validação tem ", falhas, " falha(s): corrija e rode R/05_validar.R antes.")
+}
+# A validação tem de ser posterior aos dados que ela validou
+if (file.mtime(arq_validacao) < max(file.mtime(c(arq_limpas, arq_violacoes)))) {
+  stop("Os dados mudaram depois da última validação: rode R/05_validar.R de novo.")
+}
+
+inspecoes <- readRDS(arq_limpas)
+violacoes <- readRDS(arq_violacoes)
+
+# D1: data de corte pela mesma regra do 02_limpar.R
+data_corte <- as.Date(format(max(inspecoes$data_inspecao), "%Y-%m-01")) - 1
+ano_final  <- as.integer(format(data_corte, "%Y"))
+mes_final  <- as.integer(format(data_corte, "%m"))
+
+# Rótulos dos anos: 2018 e o último ano podem estar incompletos
+rotulos_ano <- as.character(2018:ano_final)
+rotulos_ano[1] <- "2018, jul–dez"
+if (mes_final < 12) {
+  rotulos_ano[length(rotulos_ano)] <- paste0(ano_final, ", jan–", meses_pt[mes_final])
+}
+
+# ---- Populações: definidas uma vez, usadas em todo o documento ----
+janela      <- inspecoes %>% filter(dentro_janela)              # D1
+conclusivas <- janela %>% filter(avaliou_condicoes)             # D2
+rotina      <- conclusivas %>%
+  filter(tipo_inspecao == "Rotina") %>%                         # D9
+  mutate(
+    ano_num = as.integer(format(data_inspecao, "%Y")),
+    ano     = factor(ano_num, levels = 2018:ano_final, labels = rotulos_ano),
+    mes     = factor(meses_pt[as.integer(format(data_inspecao, "%m"))],
+                     levels = meses_pt),
+    risco   = factor(risco, levels = c("Alto", "Médio", "Baixo", "Desconhecido"))
+  )
+stopifnot("risco fora das categorias da D5" = !anyNA(rotina$risco),
+          "ano fora da janela"              = !anyNA(rotina$ano))
+
+n_estab_rotina <- n_distinct(rotina$estab_id, na.rm = TRUE)
+```
+
+```{r}
+#| label: funcoes-do-documento
+
+# Referência (regra fixada antes de ver as taxas): o grupo com mais inspeções
+grupo_maior <- function(dados, grupo) {
+  contagem <- table(dados[[grupo]])
+  names(contagem)[which.max(contagem)]
+}
+
+# Taxas dos dois desfechos (D3) e o V de Cramér, com a mesma referência
+comparar <- function(dados, grupo, referencia) {
+  list(
+    principal  = taxa_com_ic(dados, "reprovou", grupo, referencia = referencia),
+    secundario = taxa_com_ic(dados, "nao_conforme", grupo, referencia = referencia),
+    v          = v_cramer(dados, "reprovou", grupo),
+    v_sec      = v_cramer(dados, "nao_conforme", grupo)
+  )
+}
+
+# Formatos: "21,9% (21,2 a 22,6)" e "+3,2 p.p. (2,1 a 4,3)"
+fmt_taxa <- function(taxa, inf, sup) {
+  paste0(rotulo_pct(taxa), " (", rotulo_num(inf, 1), " a ", rotulo_num(sup, 1), ")")
+}
+fmt_dif <- function(dif, inf, sup) {
+  paste0(rotulo_pp(dif), " (", rotulo_pp(inf, sufixo = ""), " a ",
+         rotulo_pp(sup, sufixo = ""), ")")
+}
+
+# Tabela de exibição de uma saída da taxa_com_ic()
+formatar_ic <- function(tab, rotulo, eventos = "Fails", ordenar = FALSE) {
+  if (ordenar) tab <- arrange(tab, desc(taxa_pct))
+  saida <- tibble(
+    grupo   = as.character(tab[[1]]),
+    n       = rotulo_num(tab$n),
+    n_estab = rotulo_num(tab$n_estab),
+    eventos = rotulo_num(tab$eventos),
+    taxa    = ifelse(is.na(tab$taxa_pct), tab$nota,
+                     fmt_taxa(tab$taxa_pct, tab$ic_inf_pct, tab$ic_sup_pct))
+  )
+  nomes <- c(rotulo, "Inspeções", "Estabelecimentos", eventos, "Taxa (IC 95%)")
+  if ("dif_pp" %in% names(tab)) {
+    saida$dif <- case_when(
+      tab$nota %in% "referência" ~ "referência",
+      is.na(tab$dif_pp)          ~ NA_character_,
+      TRUE ~ fmt_dif(tab$dif_pp, tab$dif_ic_inf_pp, tab$dif_ic_sup_pp)
+    )
+    nomes <- c(nomes, "Diferença (IC 95%)")
+  }
+  names(saida) <- nomes
+  saida
+}
+
+mostrar <- function(tabela) {
+  knitr::kable(tabela, align = c("l", rep("r", ncol(tabela) - 1)))
+}
+
+# Classe do IC de uma diferença. Regra fixada antes de ver os resultados:
+# uma conclusão sobre um grupo muda quando esta classe muda.
+classe_ic <- function(inf, sup) {
+  case_when(is.na(inf) ~ "n insuficiente",
+            inf > 0    ~ "acima de zero",
+            sup < 0    ~ "abaixo de zero",
+            TRUE       ~ "inclui o zero")
+}
+
+# Põe lado a lado as diferenças de duas versões da mesma comparação
+comparar_versoes <- function(a, b, nome_a, nome_b) {
+  versao <- function(tab) {
+    tibble(grupo = as.character(tab[[1]]), nota = tab$nota, dif = tab$dif_pp,
+           inf = tab$dif_ic_inf_pp, sup = tab$dif_ic_sup_pp)
+  }
+  saida <- full_join(versao(a), versao(b), by = "grupo", suffix = c("_a", "_b")) %>%
+    filter(!(nota_a %in% "referência")) %>%
+    mutate(classe_a = classe_ic(inf_a, sup_a),
+           classe_b = classe_ic(inf_b, sup_b)) %>%
+    filter(!(classe_a == "n insuficiente" & classe_b == "n insuficiente")) %>%
+    transmute(
+      Grupo = grupo,
+      a = ifelse(classe_a == "n insuficiente", "n insuficiente", fmt_dif(dif_a, inf_a, sup_a)),
+      b = ifelse(classe_b == "n insuficiente", "n insuficiente", fmt_dif(dif_b, inf_b, sup_b)),
+      Conclusão = ifelse(classe_a == classe_b, "mantida",
+                         paste0("muda: ", classe_a, " → ", classe_b))
+    )
+  names(saida)[2:3] <- c(nome_a, nome_b)
+  saida
+}
+
+# Resumo mecânico de uma comparação, para os achados (sem interpretação)
+resumir <- function(tab, v) {
+  ref  <- as.character(tab[[1]][tab$nota %in% "referência"])
+  comp <- tab %>% filter(!is.na(dif_ic_inf_pp))
+  if (nrow(comp) == 0) return(paste0("só a referência (", ref, ") tem n suficiente."))
+  classes <- classe_ic(comp$dif_ic_inf_pp, comp$dif_ic_sup_pp)
+  maior   <- comp[which.max(abs(comp$dif_pp)), ]
+  paste0(
+    sum(!is.na(tab$taxa_pct)), " grupos com taxa; referência: ", ref, ". ",
+    "IC da diferença acima de zero em ", sum(classes == "acima de zero"),
+    ", abaixo de zero em ", sum(classes == "abaixo de zero"),
+    " e incluindo o zero em ", sum(classes == "inclui o zero"), ". ",
+    "Maior diferença em valor absoluto: ", as.character(maior[[1]]), ", ",
+    fmt_dif(maior$dif_pp, maior$dif_ic_inf_pp, maior$dif_ic_sup_pp), ". ",
+    "V de Cramér = ", rotulo_num(v$v, 3), " (o agrupamento explica ",
+    rotulo_pct(v$v2_pct, 2), " da variância da reprovação)."
+  )
+}
+```
+
+# 1. População
+
+```{r}
+#| label: funil
+
+tibble(
+  Etapa = c("Inspeções na janela, de 01/07/2018 até a data de corte (D1)",
+            "Conclusivas: Pass, Pass w/ Conditions ou Fail (D2)",
+            "Conclusivas de rotina: população da taxa principal (D9)"),
+  n = c(nrow(janela), nrow(conclusivas), nrow(rotina))
+) %>%
+  mutate(`% da etapa anterior` = rotulo_pct(100 * n / lag(n)),
+         Inspeções = rotulo_num(n)) %>%
+  select(Etapa, Inspeções, `% da etapa anterior`) %>%
+  mostrar()
+```
+
+A data de corte desta versão dos dados é `r format(data_corte, "%d/%m/%Y")`. As `r rotulo_num(nrow(rotina))` inspeções de rotina vêm de `r rotulo_num(n_estab_rotina)` estabelecimentos, com `r rotulo_num(sum(!is.na(rotina$estab_id)) / n_estab_rotina, 1)` inspeções por estabelecimento em média. Outras `r rotulo_num(sum(is.na(rotina$estab_id)))` não têm licença válida e entram no bootstrap como estabelecimentos de uma inspeção só (D10); por isso as tabelas contam `r rotulo_num(n_estab_rotina + sum(is.na(rotina$estab_id)))` estabelecimentos.
+
+A taxa principal usa só a rotina porque os tipos de inspeção não são amostras da mesma população (D9): reclamações acontecem quando alguém suspeita de um problema, reinspeções só acontecem depois de um Fail ou de um Pass w/ Conditions e inspeções de licença são feitas antes de o estabelecimento abrir.
+
+# 2. Resultados das inspeções de rotina
+
+As três categorias aparecem separadas, como manda a D3.
+
+```{r}
+#| label: tres-resultados
+#| fig-height: 2
+
+tres <- rotina %>%
+  count(resultado) %>%
+  mutate(pct       = 100 * n / sum(n),
+         resultado = factor(resultado, levels = names(cores_resultado))) %>%
+  arrange(resultado)
+
+tres %>%
+  transmute(Resultado = as.character(resultado), Inspeções = rotulo_num(n),
+            `% da rotina` = rotulo_pct(pct)) %>%
+  mostrar()
+
+ggplot(tres, aes(x = pct, y = factor(resultado, levels = rev(names(cores_resultado))))) +
+  geom_col(aes(fill = resultado), width = 0.7) +
+  geom_text(aes(label = rotulo_pct(pct)), hjust = -0.15, size = 3.5) +
+  scale_fill_resultado(guide = "none") +
+  scale_x_continuous(labels = function(x) rotulo_pct(x, casas = NULL),
+                     expand = expansion(mult = c(0, 0.12))) +
+  labs(x = "% das inspeções de rotina", y = NULL,
+       title = "Resultado das inspeções de rotina",
+       caption = legenda_fonte(data_corte))
+```
+
+```{r}
+#| label: taxas-gerais
+
+geral <- list(principal  = taxa_com_ic(rotina, "reprovou"),
+              secundario = taxa_com_ic(rotina, "nao_conforme"))
+
+bind_rows(
+  formatar_ic(geral$principal, "Desfecho", eventos = "Eventos") %>%
+    mutate(Desfecho = "Reprovação (Fail)"),
+  formatar_ic(geral$secundario, "Desfecho", eventos = "Eventos") %>%
+    mutate(Desfecho = "Não conformidade (Fail ou PwC)")
+) %>%
+  mostrar()
+```
+
+A taxa de reprovação da rotina é `r fmt_taxa(geral$principal$taxa_pct, geral$principal$ic_inf_pct, geral$principal$ic_sup_pct)`, com o IC de 95% entre parênteses. A de não conformidade é `r fmt_taxa(geral$secundario$taxa_pct, geral$secundario$ic_inf_pct, geral$secundario$ic_sup_pct)`.
+
+# 3. Comparações pré-especificadas
+
+Cada comparação traz a tabela, a taxa de cada grupo, a diferença para a referência e o V de Cramér. O V vai de 0 (todos os grupos com a mesma taxa) a 1 (o grupo determina o resultado); com desfecho 0/1, V² é a fração da variância da reprovação explicada pelo agrupamento. O desfecho secundário fica no quadro recolhido de cada comparação.
+
+## 3.1 Tipo de estabelecimento
+
+```{r}
+#| label: tipo-calculo
+
+ref_tipo  <- grupo_maior(rotina, "grupo_estabelecimento")
+comp_tipo <- comparar(rotina, "grupo_estabelecimento", ref_tipo)
+
+formatar_ic(comp_tipo$principal, "Tipo de estabelecimento", ordenar = TRUE) %>%
+  mostrar()
+```
+
+```{r}
+#| label: tipo-graficos
+#| fig-height: 4.5
+
+grafico_taxas(comp_tipo$principal) +
+  labs(title = "Taxa de reprovação por tipo de estabelecimento",
+       subtitle = "Inspeções de rotina conclusivas",
+       caption = legenda_fonte(data_corte))
+
+grafico_taxas(comp_tipo$principal, "diferenca") +
+  labs(title = paste0("Diferença para ", ref_tipo, ", em pontos percentuais"),
+       subtitle = "Inspeções de rotina conclusivas",
+       caption = legenda_fonte(data_corte))
+```
+
+Referência: `r ref_tipo`, o tipo com mais inspeções. V de Cramér = `r rotulo_num(comp_tipo$v$v, 3)`: o tipo de estabelecimento explica `r rotulo_pct(comp_tipo$v$v2_pct, 2)` da variância da reprovação.
+
+::: {.callout-note collapse="true" title="Desfecho secundário: não conformidade (Fail ou PwC)"}
+```{r}
+#| label: tipo-secundario
+
+formatar_ic(comp_tipo$secundario, "Tipo de estabelecimento",
+            eventos = "Fail ou PwC", ordenar = TRUE) %>%
+  mostrar()
+```
+
+V de Cramér = `r rotulo_num(comp_tipo$v_sec$v, 3)`.
+:::
+
+## 3.2 Risco
+
+A categoria de risco é atribuída pela prefeitura e define a frequência das inspeções de rotina (D4). As categorias aparecem na sua ordem natural, e não ordenadas pela taxa.
+
+```{r}
+#| label: risco-calculo
+
+ref_risco  <- grupo_maior(rotina, "risco")
+comp_risco <- comparar(rotina, "risco", ref_risco)
+
+formatar_ic(comp_risco$principal, "Risco") %>%
+  mostrar()
+```
+
+```{r}
+#| label: risco-graficos
+#| fig-height: 2.5
+
+grafico_taxas(comp_risco$principal, ordenar = FALSE) +
+  labs(title = "Taxa de reprovação por categoria de risco",
+       subtitle = "Inspeções de rotina conclusivas",
+       caption = legenda_fonte(data_corte))
+
+grafico_taxas(comp_risco$principal, "diferenca", ordenar = FALSE) +
+  labs(title = paste0("Diferença para o risco ", ref_risco, ", em pontos percentuais"),
+       subtitle = "Inspeções de rotina conclusivas",
+       caption = legenda_fonte(data_corte))
+```
+
+Referência: risco `r ref_risco`, a categoria com mais inspeções. V de Cramér = `r rotulo_num(comp_risco$v$v, 3)`: o risco explica `r rotulo_pct(comp_risco$v$v2_pct, 2)` da variância da reprovação.
+
+::: {.callout-note collapse="true" title="Desfecho secundário: não conformidade (Fail ou PwC)"}
+```{r}
+#| label: risco-secundario
+
+formatar_ic(comp_risco$secundario, "Risco", eventos = "Fail ou PwC") %>%
+  mostrar()
+```
+
+V de Cramér = `r rotulo_num(comp_risco$v_sec$v, 3)`.
+:::
+
+## 3.3 Tipo de inspeção (descritiva)
+
+Esta comparação é **descritiva** (D10). Rotina, reclamação e licença não são amostras da mesma população (D9), então a diferença descreve o perfil de cada tipo de visita, e não estabelecimentos melhores ou piores. As reinspeções ficam fora, porque só acontecem depois de um resultado ruim (D9), e o grupo "Outros" também, porque não é um tipo de visita definido.
+
+```{r}
+#| label: tipo-inspecao-calculo
+
+tipos_d9 <- c("Rotina", "Reclamação", "Licença")
+por_tipo_inspecao <- conclusivas %>%
+  filter(tipo_inspecao %in% tipos_d9) %>%
+  mutate(tipo_inspecao = factor(tipo_inspecao, levels = tipos_d9))
+
+ref_inspecao  <- grupo_maior(por_tipo_inspecao, "tipo_inspecao")
+comp_inspecao <- comparar(por_tipo_inspecao, "tipo_inspecao", ref_inspecao)
+
+formatar_ic(comp_inspecao$principal, "Tipo de inspeção") %>%
+  mostrar()
+```
+
+```{r}
+#| label: tipo-inspecao-graficos
+#| fig-height: 2.5
+
+grafico_taxas(comp_inspecao$principal, ordenar = FALSE) +
+  labs(title = "Taxa de reprovação por tipo de inspeção",
+       subtitle = "Inspeções conclusivas; reinspeções fora (D9)",
+       caption = legenda_fonte(data_corte))
+
+grafico_taxas(comp_inspecao$principal, "diferenca", ordenar = FALSE) +
+  labs(title = paste0("Diferença para ", ref_inspecao, ", em pontos percentuais"),
+       subtitle = "Inspeções conclusivas; reinspeções fora (D9)",
+       caption = legenda_fonte(data_corte))
+```
+
+Ficaram fora `r rotulo_num(sum(conclusivas$tipo_inspecao == "Reinspeção"))` reinspeções e `r rotulo_num(sum(conclusivas$tipo_inspecao == "Outros"))` inspeções do grupo "Outros". V de Cramér = `r rotulo_num(comp_inspecao$v$v, 3)`.
+
+::: {.callout-note collapse="true" title="Desfecho secundário: não conformidade (Fail ou PwC)"}
+```{r}
+#| label: tipo-inspecao-secundario
+
+formatar_ic(comp_inspecao$secundario, "Tipo de inspeção", eventos = "Fail ou PwC") %>%
+  mostrar()
+```
+
+V de Cramér = `r rotulo_num(comp_inspecao$v_sec$v, 3)`.
+:::
+
+## 3.4 Ano
+
+O primeiro ano da janela cobre só jul–dez de 2018, e o último vai até o mês da data de corte; os dois aparecem com os meses no rótulo. A pandemia (03/2020 a 06/2021, D1) cai em 2020 e 2021, que aparecem separados; a seção 6 refaz as comparações principais sem esse intervalo.
+
+```{r}
+#| label: ano-calculo
+
+comp_ano <- comparar(rotina, "ano", "2019")
+
+formatar_ic(comp_ano$principal, "Ano") %>%
+  mostrar()
+```
+
+```{r}
+#| label: ano-graficos
+#| fig-height: 3.5
+
+grafico_taxas(comp_ano$principal, ordenar = FALSE) +
+  labs(title = "Taxa de reprovação por ano",
+       subtitle = "Inspeções de rotina conclusivas",
+       caption = legenda_fonte(data_corte))
+
+grafico_taxas(comp_ano$principal, "diferenca", ordenar = FALSE) +
+  labs(title = "Diferença para 2019, em pontos percentuais",
+       subtitle = "Inspeções de rotina conclusivas",
+       caption = legenda_fonte(data_corte))
+```
+
+Referência: 2019, o primeiro ano completo da janela e anterior à pandemia. V de Cramér = `r rotulo_num(comp_ano$v$v, 3)`.
+
+::: {.callout-note collapse="true" title="Desfecho secundário: não conformidade (Fail ou PwC)"}
+```{r}
+#| label: ano-secundario
+
+formatar_ic(comp_ano$secundario, "Ano", eventos = "Fail ou PwC") %>%
+  mostrar()
+```
+
+V de Cramér = `r rotulo_num(comp_ano$v_sec$v, 3)`.
+:::
+
+## 3.5 Mês do ano
+
+Esta comparação usa só os **anos completos**, para que todos os meses tenham os mesmos anos. Com 2018 (só jul–dez) e o ano corrente (até o mês de corte), uma mudança da taxa de um ano para outro apareceria como diferença entre meses.
+
+```{r}
+#| label: mes-calculo
+
+ultimo_ano_completo <- if (mes_final == 12) ano_final else ano_final - 1
+anos_completos      <- 2019:ultimo_ano_completo
+rotina_anos_completos <- rotina %>% filter(ano_num %in% anos_completos)
+
+ref_mes  <- grupo_maior(rotina_anos_completos, "mes")
+comp_mes <- comparar(rotina_anos_completos, "mes", ref_mes)
+
+formatar_ic(comp_mes$principal, "Mês") %>%
+  mostrar()
+```
+
+```{r}
+#| label: mes-graficos
+#| fig-height: 4.5
+
+grafico_taxas(comp_mes$principal, ordenar = FALSE) +
+  labs(title = "Taxa de reprovação por mês do ano",
+       subtitle = paste0("Inspeções de rotina conclusivas, ", min(anos_completos),
+                         " a ", max(anos_completos)),
+       caption = legenda_fonte(data_corte))
+
+grafico_taxas(comp_mes$principal, "diferenca", ordenar = FALSE) +
+  labs(title = paste0("Diferença para ", ref_mes, ", em pontos percentuais"),
+       subtitle = paste0("Inspeções de rotina conclusivas, ", min(anos_completos),
+                         " a ", max(anos_completos)),
+       caption = legenda_fonte(data_corte))
+```
+
+Anos usados: `r min(anos_completos)` a `r max(anos_completos)`, com `r rotulo_num(nrow(rotina_anos_completos))` inspeções. Referência: `r ref_mes`, o mês com mais inspeções. V de Cramér = `r rotulo_num(comp_mes$v$v, 3)`.
+
+**Cuidado na leitura:** a ordem das inspeções de rotina ao longo do ano não é aleatória. A prefeitura desenvolveu e avaliou em 2014 um modelo de previsão para priorizar inspeções (código e avaliação em <https://github.com/Chicago/food-inspections-evaluation>), e a frequência das visitas depende do risco (D4). Se os estabelecimentos visitados em cada mês forem diferentes, uma diferença entre meses pode refletir quem foi inspecionado, e não só um efeito da estação do ano.
+
+::: {.callout-note collapse="true" title="Desfecho secundário: não conformidade (Fail ou PwC)"}
+```{r}
+#| label: mes-secundario
+
+formatar_ic(comp_mes$secundario, "Mês", eventos = "Fail ou PwC") %>%
+  mostrar()
+```
+
+V de Cramér = `r rotulo_num(comp_mes$v_sec$v, 3)`.
+:::
+
+# 4. Por estabelecimento (unidade C da D4)
+
+Na taxa por inspeção, um estabelecimento visitado cinco vezes no ano pesa cinco vezes mais que um visitado uma vez. A unidade C fixa a exposição: entra só a **primeira inspeção de rotina conclusiva de cada estabelecimento em cada ano civil**. As inspeções sem licença válida ficam fora, porque não há como saber a que estabelecimento pertencem (D4). A referência é a mesma da análise por inspeção.
+
+```{r}
+#| label: unidade-c
+
+primeira_do_ano <- function(dados) {
+  dados %>%
+    filter(!is.na(estab_id)) %>%
+    arrange(estab_id, ano_num, data_inspecao, inspection_id) %>%
+    distinct(estab_id, ano_num, .keep_all = TRUE)
+}
+
+unidade_c <- primeira_do_ano(rotina)
+geral_c   <- taxa_com_ic(unidade_c, "reprovou")
+tipo_c    <- taxa_com_ic(unidade_c, "reprovou", "grupo_estabelecimento", referencia = ref_tipo)
+risco_c   <- taxa_com_ic(unidade_c, "reprovou", "risco", referencia = ref_risco)
+
+versoes_c <- bind_rows(
+  `Tipo de estabelecimento` = comparar_versoes(comp_tipo$principal, tipo_c,
+                                               "Por inspeção", "1ª rotina do ano"),
+  Risco = comparar_versoes(comp_risco$principal, risco_c,
+                           "Por inspeção", "1ª rotina do ano"),
+  .id = "Comparação"
+)
+mostrar(versoes_c)
+```
+
+A unidade C tem `r rotulo_num(nrow(unidade_c))` inspeções, uma por estabelecimento por ano. A taxa de reprovação nela é `r fmt_taxa(geral_c$taxa_pct, geral_c$ic_inf_pct, geral_c$ic_sup_pct)`, contra `r fmt_taxa(geral$principal$taxa_pct, geral$principal$ic_inf_pct, geral$principal$ic_sup_pct)` por inspeção. Na tabela, a coluna "Conclusão" segue a regra fixada antes: a conclusão sobre um grupo muda quando a classe do IC da sua diferença muda (acima de zero, abaixo de zero ou incluindo o zero).
+
+# 5. Violações (D7)
+
+Esta seção usa a tabela de violações separada pelo `R/03_separar_violacoes.R`. Os Fails sem violação registrada ficam fora dela, porque o vazio ali é falha de registro, e não ausência de problema; eles continuam nas taxas (D7).
+
+```{r}
+#| label: violacoes-preparo
+
+rotina_conteudo <- rotina %>% filter(!fail_sem_violacao)   # D7
+```
+
+Ficaram fora `r rotulo_num(sum(rotina$fail_sem_violacao))` Fails sem violação registrada; a seção usa `r rotulo_num(nrow(rotina_conteudo))` inspeções.
+
+## 5.1 Itens por inspeção
+
+O `n_violacoes` conta **itens distintos** do catálogo de 64: um item observado duas vezes na mesma inspeção conta uma vez (D7).
+
+```{r}
+#| label: itens-por-inspecao
+#| fig-height: 3
+
+dist_itens <- rotina_conteudo %>%
+  mutate(itens = pmin(n_violacoes, 15L)) %>%
+  count(itens) %>%
+  mutate(pct = 100 * n / sum(n))
+
+ggplot(dist_itens, aes(x = itens, y = pct)) +
+  geom_col(fill = cor_destaque, width = 0.8) +
+  scale_x_continuous(breaks = 0:15, labels = c(0:14, "15+")) +
+  scale_y_continuous(labels = function(x) rotulo_pct(x, casas = NULL)) +
+  labs(x = "Itens distintos do catálogo na inspeção", y = "% das inspeções",
+       title = "Número de itens de violação por inspeção de rotina",
+       caption = legenda_fonte(data_corte))
+```
+
+Mediana: `r rotulo_num(median(rotina_conteudo$n_violacoes), 1)` itens. Inspeções sem nenhum item: `r rotulo_pct(100 * mean(rotina_conteudo$n_violacoes == 0))`. Percentil 90: `r rotulo_num(quantile(rotina_conteudo$n_violacoes, 0.9, names = FALSE), 1)` itens. Máximo: `r max(rotina_conteudo$n_violacoes)`.
+
+## 5.2 Itens por resultado
+
+```{r}
+#| label: itens-por-resultado
+
+itens_por_resultado <- rotina_conteudo %>%
+  mutate(resultado = factor(resultado, levels = names(cores_resultado))) %>%
+  group_by(resultado) %>%
+  summarise(n = n(), sem_item = 100 * mean(n_violacoes == 0),
+            mediana = median(n_violacoes), media = mean(n_violacoes))
+
+itens_por_resultado %>%
+  transmute(Resultado = as.character(resultado), Inspeções = rotulo_num(n),
+            `Sem nenhum item` = rotulo_pct(sem_item),
+            `Mediana de itens` = rotulo_num(mediana, 1),
+            `Média de itens` = rotulo_num(media, 1)) %>%
+  mostrar()
+```
+
+## 5.3 Itens mais frequentes
+
+Porcentagem das inspeções de rotina em que cada item do catálogo aparece ao menos uma vez.
+
+```{r}
+#| label: itens-frequentes
+
+itens <- violacoes %>%
+  semi_join(rotina_conteudo, by = "inspection_id") %>%
+  distinct(inspection_id, numero, descricao) %>%
+  count(numero, descricao, name = "inspecoes") %>%
+  mutate(pct = 100 * inspecoes / nrow(rotina_conteudo)) %>%
+  slice_max(pct, n = 15, with_ties = FALSE)
+
+itens %>%
+  transmute(Item = numero, Descrição = descricao, Inspeções = rotulo_num(inspecoes),
+            `% das inspeções` = rotulo_pct(pct)) %>%
+  mostrar()
+```
+
+```{r}
+#| label: itens-frequentes-grafico
+#| fig-height: 5
+
+# Descrição em caixa normal, cortada para caber no eixo. A caixa normal
+# estraga três siglas e um nome próprio do catálogo; eles são restaurados.
+descricao_curta <- function(x, largura = 55) {
+  x <- stringr::str_to_sentence(x)
+  x <- gsub("\\bchicago\\b", "Chicago", x)
+  x <- gsub("\\bhaccp\\b", "HACCP", x)
+  x <- gsub("\\brte\\b", "RTE", x)
+  stringr::str_trunc(x, largura)
+}
+
+itens %>%
+  mutate(rotulo = paste0(numero, " · ", descricao_curta(descricao))) %>%
+  ggplot(aes(x = pct, y = reorder(rotulo, pct))) +
+  geom_col(fill = cor_destaque, width = 0.7) +
+  scale_x_continuous(labels = function(x) rotulo_pct(x, casas = NULL),
+                     expand = expansion(mult = c(0, 0.05))) +
+  labs(x = "% das inspeções de rotina em que o item aparece", y = NULL,
+       title = "Os 15 itens de violação mais frequentes",
+       caption = legenda_fonte(data_corte))
+```
+
+# 6. Sensibilidade
+
+As tabelas seguem a mesma regra da seção 4, fixada antes de ver os resultados: a conclusão sobre um grupo muda quando a classe do IC da sua diferença muda.
+
+## 6.1 Sem a pandemia (D1)
+
+As comparações principais refeitas sem as inspeções de 03/2020 a 06/2021.
+
+```{r}
+#| label: sem-pandemia
+
+rotina_sem_pandemia <- rotina %>%
+  filter(data_inspecao < inicio_pandemia | data_inspecao > fim_pandemia)
+
+geral_sp <- taxa_com_ic(rotina_sem_pandemia, "reprovou")
+tipo_sp  <- taxa_com_ic(rotina_sem_pandemia, "reprovou", "grupo_estabelecimento",
+                        referencia = ref_tipo)
+risco_sp <- taxa_com_ic(rotina_sem_pandemia, "reprovou", "risco", referencia = ref_risco)
+
+versoes_sp <- bind_rows(
+  `Tipo de estabelecimento` = comparar_versoes(comp_tipo$principal, tipo_sp,
+                                               "Todos os meses", "Sem 03/2020 a 06/2021"),
+  Risco = comparar_versoes(comp_risco$principal, risco_sp,
+                           "Todos os meses", "Sem 03/2020 a 06/2021"),
+  .id = "Comparação"
+)
+mostrar(versoes_sp)
+```
+
+Sem a pandemia ficam `r rotulo_num(nrow(rotina_sem_pandemia))` inspeções, e a taxa de reprovação é `r fmt_taxa(geral_sp$taxa_pct, geral_sp$ic_inf_pct, geral_sp$ic_sup_pct)`, contra `r fmt_taxa(geral$principal$taxa_pct, geral$principal$ic_inf_pct, geral$principal$ic_sup_pct)` com todos os meses.
+
+## 6.2 Sem licenças multiendereço e sem possíveis duplicatas (D4)
+
+A D4 manda refazer as análises por estabelecimento sem as licenças que aparecem em mais de um endereço e sem as possíveis duplicatas. Aqui isso vale para a unidade C da seção 4.
+
+```{r}
+#| label: sensibilidade-d4
+
+c_sem_multi <- primeira_do_ano(filter(rotina, !licenca_multi_endereco))
+c_sem_dup   <- primeira_do_ano(filter(rotina, !possivel_duplicata))
+
+tipo_sem_multi  <- taxa_com_ic(c_sem_multi, "reprovou", "grupo_estabelecimento",
+                               referencia = ref_tipo)
+risco_sem_multi <- taxa_com_ic(c_sem_multi, "reprovou", "risco", referencia = ref_risco)
+tipo_sem_dup    <- taxa_com_ic(c_sem_dup, "reprovou", "grupo_estabelecimento",
+                               referencia = ref_tipo)
+risco_sem_dup   <- taxa_com_ic(c_sem_dup, "reprovou", "risco", referencia = ref_risco)
+
+versoes_d4 <- bind_rows(
+  `Tipo, sem multiendereço` = comparar_versoes(tipo_c, tipo_sem_multi,
+                                               "1ª rotina do ano", "Sensibilidade"),
+  `Risco, sem multiendereço` = comparar_versoes(risco_c, risco_sem_multi,
+                                                "1ª rotina do ano", "Sensibilidade"),
+  `Tipo, sem possíveis duplicatas` = comparar_versoes(tipo_c, tipo_sem_dup,
+                                                      "1ª rotina do ano", "Sensibilidade"),
+  `Risco, sem possíveis duplicatas` = comparar_versoes(risco_c, risco_sem_dup,
+                                                       "1ª rotina do ano", "Sensibilidade"),
+  .id = "Comparação"
+)
+mostrar(versoes_d4)
+```
+
+Sem as licenças multiendereço, a unidade C perde `r rotulo_num(nrow(unidade_c) - nrow(c_sem_multi))` inspeções; sem as possíveis duplicatas, perde `r rotulo_num(nrow(unidade_c) - nrow(c_sem_dup))`.
+
+# 7. Achados
+
+Esta lista é gerada a partir dos números, sem texto escrito à mão, para que nenhuma frase tenha sido escolhida depois de ver os resultados.
+
+1. **Taxa geral:** a reprovação na rotina é `r fmt_taxa(geral$principal$taxa_pct, geral$principal$ic_inf_pct, geral$principal$ic_sup_pct)`; a não conformidade, `r fmt_taxa(geral$secundario$taxa_pct, geral$secundario$ic_inf_pct, geral$secundario$ic_sup_pct)`.
+2. **Tipo de estabelecimento:** `r resumir(comp_tipo$principal, comp_tipo$v)`
+3. **Risco:** `r resumir(comp_risco$principal, comp_risco$v)`
+4. **Tipo de inspeção (descritiva):** `r resumir(comp_inspecao$principal, comp_inspecao$v)`
+5. **Ano:** `r resumir(comp_ano$principal, comp_ano$v)`
+6. **Mês do ano:** `r resumir(comp_mes$principal, comp_mes$v)`
+7. **Por estabelecimento (unidade C):** taxa de `r fmt_taxa(geral_c$taxa_pct, geral_c$ic_inf_pct, geral_c$ic_sup_pct)`. A conclusão muda em `r sum(versoes_c$Conclusão != "mantida")` de `r nrow(versoes_c)` diferenças de tipo e risco.
+8. **Sem a pandemia:** taxa de `r fmt_taxa(geral_sp$taxa_pct, geral_sp$ic_inf_pct, geral_sp$ic_sup_pct)`. A conclusão muda em `r sum(versoes_sp$Conclusão != "mantida")` de `r nrow(versoes_sp)` diferenças.
+9. **Sensibilidades da D4:** a conclusão muda em `r sum(versoes_d4$Conclusão != "mantida")` de `r nrow(versoes_d4)` diferenças.
+10. **Violações:** mediana de `r rotulo_num(median(rotina_conteudo$n_violacoes), 1)` itens por inspeção de rotina. O item mais frequente é o `r itens$numero[1]` (`r descricao_curta(itens$descricao[1], 100)`), presente em `r rotulo_pct(itens$pct[1])` das inspeções.
+
+# 8. Interpretação
+
+Esta seção foi escrita depois da primeira renderização, lendo os resultados acima; ao contrário dos achados, ela tem texto escrito à mão. Os números continuam vindo do código e se atualizam com os dados, mas as frases são a leitura de uma versão dos dados. Se a data de corte mudar, um aviso aparece logo abaixo até que a seção seja relida.
+
+```{r}
+#| label: interpretacao-versao
+#| output: asis
+
+# Data de corte dos dados lidos quando esta seção foi escrita. Com dados
+# novos, releia a seção e atualize esta data para tirar o aviso.
+corte_interpretacao <- as.Date("2026-10-31")
+
+if (data_corte != corte_interpretacao) {
+  cat("\n::: {.callout-warning title=\"Interpretação escrita para outra versão dos dados\"}\n",
+      "Esta seção foi escrita com os dados até ", format(corte_interpretacao, "%d/%m/%Y"),
+      ", e o documento agora usa dados até ", format(data_corte, "%d/%m/%Y"),
+      ". Os números foram atualizados, mas as frases podem não valer mais.\n:::\n\n",
+      sep = "")
+}
+```
+
+## 8.1 O grupo quase não prevê a reprovação
+
+```{r}
+#| label: v2-resumo
+
+# V² das cinco comparações: fração da variância da reprovação explicada
+v2 <- c(`tipo de estabelecimento` = comp_tipo$v$v2_pct,
+        risco                     = comp_risco$v$v2_pct,
+        `tipo de inspeção`        = comp_inspecao$v$v2_pct,
+        ano                       = comp_ano$v$v2_pct,
+        `mês do ano`              = comp_mes$v$v2_pct)
+
+# Exemplo: dois grupos do mesmo tamanho, 5 p.p. abaixo e 5 p.p. acima da
+# taxa geral p. Pela fórmula da v_cramer(), V² = 0,05² / (p(1 - p)).
+p_geral    <- geral$principal$taxa_pct / 100
+v2_exemplo <- 100 * 0.05^2 / (p_geral * (1 - p_geral))
+```
+
+Nenhuma das cinco comparações explica mais que `r rotulo_pct(max(v2), 2)` da variância da reprovação; o maior V² é o da comparação por `r names(v2)[which.max(v2)]`. Isso não quer dizer que as diferenças sejam desprezíveis. Com um desfecho 0/1, o V² é pequeno por construção, porque cada inspeção vale 0 ou 1 e a variância dentro de qualquer grupo é grande. Com a taxa geral de `r rotulo_pct(geral$principal$taxa_pct)`, dois grupos do mesmo tamanho, um 5 p.p. abaixo dela e outro 5 p.p. acima, explicariam só `r rotulo_pct(v2_exemplo)` da variância, apesar dos 10 p.p. de distância entre eles.
+
+A leitura tem, então, duas partes. Há diferenças entre os grupos, e várias são robustas (8.2). Mas saber o grupo de um estabelecimento quase não ajuda a prever se uma inspeção específica vai reprovar: quase toda a variação está dentro dos grupos.
+
+## 8.2 O que é robusto e o que é frágil
+
+A tabela junta as cinco versões das comparações de tipo e de risco: por inspeção, 1ª rotina do ano (seção 4), sem a pandemia (6.1), sem licenças multiendereço e sem possíveis duplicatas (6.2). A regra é a das seções 4 e 6, a classe do IC da diferença, mas aqui cada versão é comparada com a análise por inspeção. Um grupo é **robusto** quando tem a mesma classe nas cinco versões, e **frágil** quando a classe muda em alguma delas.
+
+```{r}
+#| label: robustez
+
+# Classe do IC da diferença de cada grupo, em uma versão da comparação
+classes_por_grupo <- function(tab, versao) {
+  tibble(grupo = as.character(tab[[1]]), nota = tab$nota, versao = versao,
+         dif_pp = tab$dif_pp, inf = tab$dif_ic_inf_pp, sup = tab$dif_ic_sup_pp) %>%
+    filter(!(nota %in% "referência")) %>%
+    mutate(classe = classe_ic(inf, sup))
+}
+
+# Compara a classe de cada versão com a da análise por inspeção
+robustez_de <- function(por_inspecao, unidade_c, sem_pandemia, sem_multi, sem_dup) {
+  bind_rows(classes_por_grupo(por_inspecao, "por inspeção"),
+            classes_por_grupo(unidade_c,    "1ª rotina do ano"),
+            classes_por_grupo(sem_pandemia, "sem a pandemia"),
+            classes_por_grupo(sem_multi,    "sem multiendereço"),
+            classes_por_grupo(sem_dup,      "sem possíveis duplicatas")) %>%
+    group_by(grupo) %>%
+    summarise(dif_pp    = dif_pp[versao == "por inspeção"],
+              inf       = inf[versao == "por inspeção"],
+              sup       = sup[versao == "por inspeção"],
+              principal = classe[versao == "por inspeção"],
+              muda_em   = paste(versao[classe != principal], collapse = ", "),
+              .groups   = "drop") %>%
+    filter(principal != "n insuficiente") %>%
+    mutate(leitura = case_when(muda_em != ""                 ~ "frágil",
+                               principal == "acima de zero"  ~ "acima",
+                               principal == "abaixo de zero" ~ "abaixo",
+                               TRUE                          ~ "sem diferença")) %>%
+    arrange(desc(dif_pp))
+}
+
+robustez <- bind_rows(
+  `Tipo de estabelecimento` = robustez_de(comp_tipo$principal, tipo_c, tipo_sp,
+                                          tipo_sem_multi, tipo_sem_dup),
+  Risco = robustez_de(comp_risco$principal, risco_c, risco_sp,
+                      risco_sem_multi, risco_sem_dup),
+  .id = "comparacao"
+)
+
+robustez %>%
+  transmute(Comparação = comparacao, Grupo = grupo,
+            `Diferença por inspeção (IC 95%)` = fmt_dif(dif_pp, inf, sup),
+            `A classe muda em` = ifelse(muda_em == "", "nenhuma versão", muda_em),
+            Leitura = case_when(
+              leitura == "frágil"        ~ "frágil",
+              leitura == "sem diferença" ~ "robusto, sem diferença distinguível",
+              TRUE ~ paste0("robusto, ", leitura, " da referência"))) %>%
+  mostrar()
+
+# ---- Auxiliares do texto desta seção ----
+# Nomes em itálico, porque alguns têm "e" (Saúde e longa permanência)
+grupos_com <- function(comparacao_, leitura_) {
+  nomes <- robustez$grupo[robustez$comparacao == comparacao_ & robustez$leitura == leitura_]
+  if (length(nomes) == 0) return(character(0))
+  paste0("*", nomes, "*")
+}
+lista_pt <- function(x, vazio = "nenhum") {     # "a", "a e b", "a, b e c"
+  if (length(x) == 0) return(vazio)
+  if (length(x) == 1) return(x)
+  paste(paste(x[-length(x)], collapse = ", "), "e", x[length(x)])
+}
+dif_de <- function(tab, grupo) {                 # diferença formatada de um grupo
+  linha <- tab[as.character(tab[[1]]) == grupo, ]
+  fmt_dif(linha$dif_pp, linha$dif_ic_inf_pp, linha$dif_ic_sup_pp)
+}
+
+# Inspeções de rotina por estabelecimento na janela, por risco
+freq_risco <- setNames(comp_risco$principal$n / comp_risco$principal$n_estab,
+                       as.character(comp_risco$principal[[1]]))
+```
+
+**Tipo de estabelecimento.** Ficam acima do `r ref_tipo` nas cinco versões: `r lista_pt(grupos_com("Tipo de estabelecimento", "acima"))`. Ficam abaixo nas cinco: `r lista_pt(grupos_com("Tipo de estabelecimento", "abaixo"))`. São frágeis: `r lista_pt(grupos_com("Tipo de estabelecimento", "frágil"))`.
+
+**Risco.** A categoria de risco mede o potencial de dano à saúde que a prefeitura atribui ao estabelecimento, e define a frequência das visitas (D4). Essa frequência aparece nos dados: na janela, são `r rotulo_num(freq_risco[["Alto"]], 1)` inspeções de rotina por estabelecimento no risco Alto, `r rotulo_num(freq_risco[["Médio"]], 1)` no Médio e `r rotulo_num(freq_risco[["Baixo"]], 1)` no Baixo. A reprovação não segue essa ordem. Ficam abaixo do `r ref_risco` nas cinco versões: `r lista_pt(grupos_com("Risco", "abaixo"))`; acima nas cinco: `r lista_pt(grupos_com("Risco", "acima"))`; frágeis: `r lista_pt(grupos_com("Risco", "frágil"))`.
+
+Isso não quer dizer que a regra de frequência esteja errada. O risco é atribuído antes da visita e descreve o potencial de dano; a reprovação descreve o que a inspeção encontrou. Uma reprovação num estabelecimento de risco Alto pode representar mais perigo que uma no Baixo, mesmo que os dois reprovem com a mesma frequência.
+
+**Versões.** Contar uma inspeção por estabelecimento por ano mantém `r sum(versoes_c$Conclusão == "mantida")` das `r nrow(versoes_c)` conclusões de tipo e risco, e as sensibilidades da D4 mantêm `r sum(versoes_d4$Conclusão == "mantida")` das `r nrow(versoes_d4)`. Visitas repetidas e falhas na chave do estabelecimento quase não mudam as comparações. Tirar a pandemia mexe mais: mudam `r sum(versoes_sp$Conclusão != "mantida")` das `r nrow(versoes_sp)` conclusões.
+
+## 8.3 Tipo de inspeção
+
+As visitas motivadas por reclamação têm diferença de `r dif_de(comp_inspecao$principal, "Reclamação")` na reprovação em relação à rotina. A reclamação carrega informação: as visitas que ela motiva encontram mais Fails que as de rotina. As inspeções de licença têm `r dif_de(comp_inspecao$principal, "Licença")` na reprovação, mas `r dif_de(comp_inspecao$secundario, "Licença")` na não conformidade, isto é, menos PwC; este documento não testa por quê. Como os tipos de inspeção não são amostras da mesma população (D9), essas diferenças descrevem as visitas, e não os estabelecimentos.
+
+## 8.4 Ano e a queda do Pass w/ Conditions
+
+```{r}
+#| label: ano-classes
+
+# Classe do IC de cada ano contra 2019, na reprovação. Nas listas do texto,
+# "2018, jul–dez" vira "2018 (jul–dez)".
+classes_ano <- classes_por_grupo(comp_ano$principal, "por inspeção")
+anos_com <- function(classe_) {
+  sub(", (.*)$", " (\\1)", classes_ano$grupo[classes_ano$classe == classe_])
+}
+```
+
+Na reprovação, ficam acima de 2019: `r lista_pt(anos_com("acima de zero"))`. Abaixo: `r lista_pt(anos_com("abaixo de zero"))`. Sem diferença distinguível: `r lista_pt(anos_com("inclui o zero"))`. A descritiva não testa por que a taxa variou.
+
+O resultado mais forte do documento está no desfecho secundário. A tabela separa a não conformidade nas suas duas partes, Fail e PwC:
+
+```{r}
+#| label: pwc-por-ano
+
+# PwC = (Fail ou PwC) − Fail: os dois desfechos têm o mesmo denominador (D3)
+pwc_ano <- inner_join(
+  tibble(ano = comp_ano$principal[[1]],  fail = comp_ano$principal$taxa_pct),
+  tibble(ano = comp_ano$secundario[[1]], nao_conforme = comp_ano$secundario$taxa_pct),
+  by = "ano"
+) %>%
+  mutate(pwc = nao_conforme - fail)
+
+pwc_ano %>%
+  transmute(Ano = as.character(ano), Fail = rotulo_pct(fail),
+            `Pass w/ Conditions` = rotulo_pct(pwc),
+            `Fail ou PwC` = rotulo_pct(nao_conforme)) %>%
+  mostrar()
+
+# 2019 (referência) e o último ano completo, para o texto
+ano_ini <- filter(pwc_ano, ano == "2019")
+ano_fim <- filter(pwc_ano, ano == as.character(ultimo_ano_completo))
+```
+
+De 2019 a `r ultimo_ano_completo`, a não conformidade mudou `r rotulo_pp(ano_fim$nao_conforme - ano_ini$nao_conforme)`; o Fail mudou `r rotulo_pp(ano_fim$fail - ano_ini$fail)`, e o PwC, `r rotulo_pp(ano_fim$pwc - ano_ini$pwc)`: a queda da não conformidade é a queda do PwC.
+
+A D1 registra que o PwC subiu com a mudança de procedimento de 07/2018; a tabela mostra o que veio depois. Há pelo menos duas explicações, e este documento não separa uma da outra:
+
+1. **Adaptação:** os estabelecimentos se ajustaram às exigências do procedimento novo, e os problemas corrigidos na hora ficaram mais raros. Seria uma melhora real.
+2. **Registro:** a forma de aplicar ou de registrar o PwC mudou com o tempo. Seria uma mudança na medida, e não nas cozinhas.
+
+Na segunda explicação, o Fail é a medida mais estável da janela, o que reforça a escolha da D3. Enquanto as duas não forem separadas, este documento interpreta só o Fail: as diferenças de não conformidade entre grupos, nos quadros recolhidos da seção 3, ficam como descrição.
+
+## 8.5 Mês do ano
+
+```{r}
+#| label: mes-classes
+
+classes_mes <- classes_por_grupo(comp_mes$principal, "por inspeção") %>%
+  filter(classe != "n insuficiente")
+meses_com <- function(classe_) classes_mes$grupo[classes_mes$classe == classe_]
+```
+
+Dos `r nrow(classes_mes)` meses comparados com `r ref_mes`, `r sum(classes_mes$classe != "inclui o zero")` têm IC da diferença que exclui o zero na reprovação: acima, `r lista_pt(meses_com("acima de zero"))`; abaixo, `r lista_pt(meses_com("abaixo de zero"))`. Se nenhum mês fosse diferente de `r ref_mes`, cada IC de 95% excluiria o zero por acaso com 5% de chance; em `r nrow(classes_mes)` comparações, isso daria `r rotulo_num(0.05 * nrow(classes_mes), 2)` meses em média. Há alguma variação ao longo do ano, mas ela é pequena (o mês explica `r rotulo_pct(comp_mes$v$v2_pct, 2)` da variância) e, pelo cuidado da seção 3.5, não pode ser atribuída à estação do ano.
+
+## 8.6 Violações
+
+```{r}
+#| label: violacoes-texto
+
+mediana_itens <- setNames(itens_por_resultado$mediana,
+                          as.character(itens_por_resultado$resultado))
+item_txt <- function(i) {
+  paste0("o ", itens$numero[i], " (*", descricao_curta(itens$descricao[i], 100),
+         "*), em ", rotulo_pct(itens$pct[i]), " das inspeções")
+}
+```
+
+O número de itens cresce com a gravidade do resultado: a mediana é de `r rotulo_num(mediana_itens[["Pass"]], 1)` itens no Pass, `r rotulo_num(mediana_itens[["Pass w/ Conditions"]], 1)` no Pass w/ Conditions e `r rotulo_num(mediana_itens[["Fail"]], 1)` no Fail. É o esperado, e funciona como uma checagem de coerência entre o resultado e as violações registradas.
+
+Os três itens mais frequentes são `r item_txt(1)`; `r item_txt(2)`; e `r item_txt(3)`. Os três tratam das instalações e das superfícies, e não do preparo dos alimentos em si. A frequência, porém, não diz a gravidade: este documento não classifica os itens por gravidade, e um item comum pode ser de baixo risco.
+
+## 8.7 O que fica em aberto
+
+- **Por que o PwC caiu.** Uma série mensal do PwC e dos itens mais citados ao longo da janela pode separar as duas explicações da seção 8.4. Seria uma análise exploratória, e entraria rotulada como tal.
+- **Se o lugar explica mais que o tipo.** O tipo, o risco e o tempo quase não preveem a reprovação (8.1). A análise espacial vai comparar as community areas (D10).

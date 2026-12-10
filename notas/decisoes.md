@@ -331,6 +331,9 @@ Misturar os tipos (A) faria comparações como "restaurante × mercado" refletir
 - A função recebe os dados já filtrados pela análise e para com erro se o desfecho tiver NA. Isso força o filtro explícito de `avaliou_condicoes` (D2), em vez de descartar linhas em silêncio.
 - Grupo com menos de 100 inspeções não tem taxa, eventos nem IC reportados, porque os eventos com n pequeno já revelariam a taxa. A tabela mostra o n, o número de estabelecimentos e a nota "n insuficiente".
 - Validação com dados simulados (300 estabelecimentos, 3,6 inspeções cada, como na D9; 400 repetições): o IC de 95% cobriu o valor verdadeiro em 95,2% e 96,5% das vezes, em dois níveis de agrupamento. O intervalo de Wilson cobriu 91,8% e 88,2%. Para uma diferença de +5 p.p. entre dois anos com os mesmos estabelecimentos, a cobertura foi de 94,2%.
+- O V de Cramér vem da `v_cramer()`, também em `R/funcoes.R`, calculado sobre os grupos com taxa reportada. Com desfecho 0/1, V² é a fração da variância do desfecho explicada pelo grupo; a função foi conferida contra o `chisq.test()` e contra o R² de uma regressão nos grupos.
+- As referências de cada comparação, o uso só de anos completos na comparação por mês do ano e o critério de "conclusão muda" nas análises de sensibilidade estão escritos na `analises/02_descritiva.qmd`, definidos antes da primeira renderização.
+- Na `analises/03_operacional.qmd`, também definidos antes da primeira renderização: o horizonte de 180 dias depois de cada Fail (o mesmo da censura da D6), o limite comum para o intervalo entre rotinas (a distância entre 01/2010 e 01/07/2018) e as três versões de sensibilidade, aplicadas aos pares de inspeções do mesmo estabelecimento.
 
 ---
 

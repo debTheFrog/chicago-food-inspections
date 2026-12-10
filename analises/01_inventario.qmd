@@ -8,9 +8,10 @@ format:
     toc-depth: 2
     embed-resources: true
     df-print: kable
-execute:
-  warning: false
-  message: false
+knitr:
+  opts_chunk:
+    warning: false
+    message: false
 ---
 
 ```{r}

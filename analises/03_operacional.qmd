@@ -1,0 +1,1201 @@
+---
+title: "Análise operacional"
+subtitle: "Volume, visitas sem avaliação, frequência das visitas e reinspeções — Food Inspections, City of Chicago"
+lang: pt
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-fold: true
+    code-summary: "Código"
+    fig-width: 8
+    fig-height: 4
+knitr:
+  opts_chunk:
+    message: false   # mensagens de pacotes não entram no documento
+    warning: true    # os avisos da taxa_com_ic() (IC instável) precisam aparecer
+---
+
+Este documento descreve a fiscalização, e não os estabelecimentos: quantas inspeções a prefeitura faz, quantas visitas terminam sem avaliar a cozinha, quanto tempo passa entre duas inspeções de rotina e o que acontece depois de um Fail. Tudo o que ele calcula, e como os resultados são lidos, foi definido **antes da primeira renderização**: as regras vêm de `notas/decisoes.md` (D1 a D10) e do quadro "Como ler" abaixo. A seção de achados é gerada a partir dos números, sem texto escrito à mão.
+
+Os dados vêm de dois lugares. As bases limpas em `.rds` alimentam as séries desde 2010 e as proporções por visita. O banco DuckDB montado pelo `R/04_banco.R` alimenta as análises que seguem cada estabelecimento no tempo: as views dele ordenam as inspeções de cada licença e ligam cada reinspeção à sua origem (D6). As consultas ao banco aparecem como blocos de SQL.
+
+::: {.callout-important title="Como ler este documento"}
+- **Períodos (D1):** o volume de inspeções e a proporção de Out of Business usam a série desde 01/2010. O resto usa a janela, de 01/07/2018 até a data de corte. O mês incompleto fica fora de tudo.
+- **Proporções** têm intervalo de confiança (IC) de 95% por bootstrap por estabelecimento, com 1.000 réplicas, e só são reportadas com 100 inspeções ou mais (D10). As comparações são diferenças em pontos percentuais (p.p.) para uma referência: o grupo com mais inspeções, regra fixada antes de ver os resultados.
+- **Tabelas de composição** (quantas visitas caem em cada categoria) e **contagens de volume** não têm IC: descrevem todas as inspeções registradas, e não uma amostra.
+- **Intervalos de tempo** (dias entre duas visitas) são descritos por mediana, quartis e percentil 90, sem IC. Grupos com menos de 100 intervalos aparecem como "n insuficiente".
+- **Reinspeção (D6, D9):** aparece sempre separada pela origem, a inspeção que a gerou, e nunca numa taxa junto com outros tipos de inspeção.
+- **Censura à direita (D6):** o que acontece depois de um Fail usa só os Fails ocorridos até 180 dias antes da data de corte, a mesma regra do cálculo do N da D6.
+- **Sem licença válida (D4):** as análises que seguem o mesmo estabelecimento no tempo (seções 3, 4 e 6.2) deixam de fora as inspeções sem licença.
+- **Sem leitura causal:** os resultados descrevem a fiscalização; eles não dizem o que causa o quê.
+- **Exploratório (D10):** a seção 6 e a comparação entre as origens Fail e PwC (seção 4.3) não estão na lista de comparações pré-especificadas da D10 e vêm rotuladas como exploratórias. Elas levantam perguntas; não as respondem.
+:::
+
+```{r}
+#| label: preparacao
+
+library(dplyr)
+library(ggplot2)
+library(DBI)
+library(duckdb)
+
+source("../R/funcoes.R")         # taxa_com_ic(), v_cramer()
+source("../R/tema_graficos.R")   # tema, cores, rótulos, grafico_taxas()
+theme_set(theme_projeto())
+options(knitr.kable.NA = "")
+
+arq_limpas    <- "../dados/processados/inspecoes_limpas.rds"
+arq_violacoes <- "../dados/processados/violacoes.rds"
+arq_banco     <- "../dados/banco/inspecoes.duckdb"
+arq_validacao <- "../notas/validacao.csv"
+
+# ---- Trava: só analisa uma base que passou no 05_validar.R ----
+validacao <- readr::read_csv(arq_validacao, show_col_types = FALSE)
+falhas <- sum(startsWith(validacao$status, "FALHOU"))
+if (falhas > 0) {
+  stop("A validação tem ", falhas, " falha(s): corrija e rode R/05_validar.R antes.")
+}
+# A validação tem de ser posterior aos dados e ao banco que ela validou
+if (file.mtime(arq_validacao) < max(file.mtime(c(arq_limpas, arq_violacoes, arq_banco)))) {
+  stop("Os dados ou o banco mudaram depois da última validação: rode R/05_validar.R de novo.")
+}
+
+inspecoes <- readRDS(arq_limpas)
+violacoes <- readRDS(arq_violacoes)
+
+# O banco é aberto só para leitura e fechado no fim do documento
+con <- dbConnect(duckdb(shared_home = FALSE), arq_banco, read_only = TRUE)
+d6  <- dbGetQuery(con, "SELECT * FROM parametros_d6")   # data de corte e N da D6
+
+# D1: data de corte pela mesma regra do 02_limpar.R; o banco tem de concordar
+data_corte <- as.Date(format(max(inspecoes$data_inspecao), "%Y-%m-01")) - 1
+stopifnot("data de corte do banco difere da do .rds" = d6$data_corte == data_corte)
+
+ano_final           <- as.integer(format(data_corte, "%Y"))
+mes_final           <- as.integer(format(data_corte, "%m"))
+ultimo_ano_completo <- if (mes_final == 12) ano_final else ano_final - 1
+inicio_serie        <- as.Date("2010-01-01")   # D1: séries de volume
+inicio_janela       <- as.Date("2018-07-01")   # D1: janela de análise
+
+# Categorias fixadas pelas decisões, na ordem das tabelas
+tipos_inspecao <- c("Rotina", "Reinspeção", "Reclamação", "Licença", "Outros", "Desconhecido")
+niveis_risco   <- c("Alto", "Médio", "Baixo", "Desconhecido")
+categorias_d2  <- c("Out of Business", "No Entry", "Not Ready", "Business Not Located")
+
+# ---- Populações lidas do .rds ----
+serie  <- inspecoes %>% filter(!mes_incompleto, data_inspecao >= inicio_serie)   # D1
+janela <- inspecoes %>% filter(dentro_janela)                                    # D1
+
+stopifnot(
+  "tipo de inspeção fora da D5" = all(serie$tipo_inspecao %in% tipos_inspecao),
+  "resultado não conclusivo fora da D2" =
+    all(serie$resultado[!serie$avaliou_condicoes] %in% categorias_d2)
+)
+```
+
+```{r}
+#| label: funcoes-do-documento
+
+# ---- Iguais às da 02_descritiva.qmd ----
+
+# Referência (regra fixada antes de ver as taxas): o grupo com mais inspeções
+grupo_maior <- function(dados, grupo) {
+  contagem <- table(dados[[grupo]])
+  names(contagem)[which.max(contagem)]
+}
+
+# Formatos: "21,9% (21,2 a 22,6)" e "+3,2 p.p. (2,1 a 4,3)"
+fmt_taxa <- function(taxa, inf, sup) {
+  paste0(rotulo_pct(taxa), " (", rotulo_num(inf, 1), " a ", rotulo_num(sup, 1), ")")
+}
+fmt_dif <- function(dif, inf, sup) {
+  paste0(rotulo_pp(dif), " (", rotulo_pp(inf, sufixo = ""), " a ",
+         rotulo_pp(sup, sufixo = ""), ")")
+}
+
+# Tabela de exibição de uma saída da taxa_com_ic()
+formatar_ic <- function(tab, rotulo, eventos = "Fails", ordenar = FALSE) {
+  if (ordenar) tab <- arrange(tab, desc(taxa_pct))
+  saida <- tibble(
+    grupo   = as.character(tab[[1]]),
+    n       = rotulo_num(tab$n),
+    n_estab = rotulo_num(tab$n_estab),
+    eventos = rotulo_num(tab$eventos),
+    taxa    = ifelse(is.na(tab$taxa_pct), tab$nota,
+                     fmt_taxa(tab$taxa_pct, tab$ic_inf_pct, tab$ic_sup_pct))
+  )
+  nomes <- c(rotulo, "Inspeções", "Estabelecimentos", eventos, "Taxa (IC 95%)")
+  if ("dif_pp" %in% names(tab)) {
+    saida$dif <- case_when(
+      tab$nota %in% "referência" ~ "referência",
+      is.na(tab$dif_pp)          ~ NA_character_,
+      TRUE ~ fmt_dif(tab$dif_pp, tab$dif_ic_inf_pp, tab$dif_ic_sup_pp)
+    )
+    nomes <- c(nomes, "Diferença (IC 95%)")
+  }
+  names(saida) <- nomes
+  saida
+}
+
+mostrar <- function(tabela) {
+  knitr::kable(tabela, align = c("l", rep("r", ncol(tabela) - 1)))
+}
+
+# Classe do IC de uma diferença. Regra fixada antes de ver os resultados:
+# uma conclusão sobre um grupo muda quando esta classe muda.
+classe_ic <- function(inf, sup) {
+  case_when(is.na(inf) ~ "n insuficiente",
+            inf > 0    ~ "acima de zero",
+            sup < 0    ~ "abaixo de zero",
+            TRUE       ~ "inclui o zero")
+}
+
+# Põe lado a lado as diferenças de duas versões da mesma comparação
+comparar_versoes <- function(a, b, nome_a, nome_b) {
+  versao <- function(tab) {
+    tibble(grupo = as.character(tab[[1]]), nota = tab$nota, dif = tab$dif_pp,
+           inf = tab$dif_ic_inf_pp, sup = tab$dif_ic_sup_pp)
+  }
+  saida <- full_join(versao(a), versao(b), by = "grupo", suffix = c("_a", "_b")) %>%
+    filter(!(nota_a %in% "referência")) %>%
+    mutate(classe_a = classe_ic(inf_a, sup_a),
+           classe_b = classe_ic(inf_b, sup_b)) %>%
+    filter(!(classe_a == "n insuficiente" & classe_b == "n insuficiente")) %>%
+    transmute(
+      Grupo = grupo,
+      a = ifelse(classe_a == "n insuficiente", "n insuficiente", fmt_dif(dif_a, inf_a, sup_a)),
+      b = ifelse(classe_b == "n insuficiente", "n insuficiente", fmt_dif(dif_b, inf_b, sup_b)),
+      Conclusão = ifelse(classe_a == classe_b, "mantida",
+                         paste0("muda: ", classe_a, " → ", classe_b))
+    )
+  names(saida)[2:3] <- c(nome_a, nome_b)
+  saida
+}
+
+# Resumo mecânico de uma comparação, para os achados (sem interpretação).
+# 'desfecho' completa a frase "explica X% da variância ...".
+resumir <- function(tab, v, desfecho = "da reprovação") {
+  ref  <- as.character(tab[[1]][tab$nota %in% "referência"])
+  comp <- tab %>% filter(!is.na(dif_ic_inf_pp))
+  if (nrow(comp) == 0) return(paste0("só a referência (", ref, ") tem n suficiente."))
+  classes <- classe_ic(comp$dif_ic_inf_pp, comp$dif_ic_sup_pp)
+  maior   <- comp[which.max(abs(comp$dif_pp)), ]
+  paste0(
+    sum(!is.na(tab$taxa_pct)), " grupos com taxa; referência: ", ref, ". ",
+    "IC da diferença acima de zero em ", sum(classes == "acima de zero"),
+    ", abaixo de zero em ", sum(classes == "abaixo de zero"),
+    " e incluindo o zero em ", sum(classes == "inclui o zero"), ". ",
+    "Maior diferença em valor absoluto: ", as.character(maior[[1]]), ", ",
+    fmt_dif(maior$dif_pp, maior$dif_ic_inf_pp, maior$dif_ic_sup_pp), ". ",
+    "V de Cramér = ", rotulo_num(v$v, 3), " (o agrupamento explica ",
+    rotulo_pct(v$v2_pct, 2), " da variância ", desfecho, ")."
+  )
+}
+
+# Descrição do item em caixa normal, cortada para caber no eixo. A caixa
+# normal estraga três siglas e um nome próprio do catálogo; eles são restaurados.
+descricao_curta <- function(x, largura = 55) {
+  x <- stringr::str_to_sentence(x)
+  x <- gsub("\\bchicago\\b", "Chicago", x)
+  x <- gsub("\\bhaccp\\b", "HACCP", x)
+  x <- gsub("\\brte\\b", "RTE", x)
+  stringr::str_trunc(x, largura)
+}
+
+# ---- Novas neste documento ----
+
+# Fator de ano com rótulo. O primeiro e o último ano podem estar
+# incompletos e levam os meses no rótulo ("2018, jul–dez").
+ano_fator <- function(datas, inicio) {
+  anos    <- as.integer(format(inicio, "%Y")):ano_final
+  rotulo  <- as.character(anos)
+  mes_ini <- as.integer(format(inicio, "%m"))
+  if (mes_ini > 1) rotulo[1] <- paste0(anos[1], ", ", meses_pt[mes_ini], "–dez")
+  if (mes_final < 12) {
+    rotulo[length(rotulo)] <- paste0(ano_final, ", jan–", meses_pt[mes_final])
+  }
+  factor(as.integer(format(datas, "%Y")), levels = anos, labels = rotulo)
+}
+
+# Dias arredondados para o dia inteiro: mediana e quartis podem cair entre
+# dois valores (ex.: 182,5), e meio dia não é uma precisão que interesse aqui
+rotulo_dias <- function(x) rotulo_num(x)
+
+# Mediana, quartis e percentil 90 de um intervalo em dias, por grupo, sem
+# IC (ver "Como ler"). Linhas sem intervalo (NA) são contadas em
+# sem_intervalo e ficam fora das estatísticas. Grupo com menos de
+# n_minimo intervalos fica como "n insuficiente", como as taxas (D10).
+resumir_dias <- function(dados, grupo, dias, n_minimo = 100) {
+  dados %>%
+    group_by(grupo = .data[[grupo]]) %>%
+    summarise(
+      sem_intervalo = sum(is.na(.data[[dias]])),
+      n             = sum(!is.na(.data[[dias]])),
+      q1            = quantile(.data[[dias]], 0.25, na.rm = TRUE, names = FALSE),
+      mediana       = median(.data[[dias]], na.rm = TRUE),
+      q3            = quantile(.data[[dias]], 0.75, na.rm = TRUE, names = FALSE),
+      p90           = quantile(.data[[dias]], 0.90, na.rm = TRUE, names = FALSE),
+      .groups       = "drop"
+    ) %>%
+    mutate(
+      suficiente = n >= n_minimo,
+      across(c(q1, mediana, q3, p90), ~ if_else(suficiente, as.numeric(.x), NA_real_)),
+      nota       = if_else(suficiente, NA_character_, "n insuficiente")
+    ) %>%
+    select(-suficiente)
+}
+
+# Célula "mediana (1º quartil a 3º quartil)"
+celula_dias <- function(tab) {
+  ifelse(is.na(tab$mediana), tab$nota,
+         paste0(rotulo_dias(tab$mediana), " (", rotulo_dias(tab$q1), " a ",
+                rotulo_dias(tab$q3), ")"))
+}
+
+# Tabela de exibição de uma saída da resumir_dias()
+formatar_dias <- function(tab, rotulo, sem = "Sem rotina anterior") {
+  ok <- !is.na(tab$mediana)
+  saida <- tibble(
+    grupo   = as.character(tab$grupo),
+    n       = rotulo_num(tab$n),
+    sem     = rotulo_num(tab$sem_intervalo),
+    mediana = ifelse(ok, rotulo_dias(tab$mediana), tab$nota),
+    quartis = ifelse(ok, paste0(rotulo_dias(tab$q1), " a ", rotulo_dias(tab$q3)), NA),
+    p90     = ifelse(ok, rotulo_dias(tab$p90), NA)
+  )
+  names(saida) <- c(rotulo, "Intervalos", sem, "Mediana (dias)",
+                    "1º a 3º quartil", "Percentil 90")
+  saida
+}
+
+# Gráfico de uma saída da resumir_dias(): mediana (ponto) e 1º a 3º
+# quartil (linha), um grupo por linha, na ordem da tabela. Mesma
+# linguagem visual do grafico_taxas(), mas sem IC: a linha é a dispersão
+# dos intervalos, e não a incerteza da mediana.
+grafico_dias <- function(tab) {
+  d <- tibble(grupo = as.character(tab$grupo), n = tab$n, mediana = tab$mediana,
+              q1 = tab$q1, q3 = tab$q3)
+  d$rotulo <- paste0(d$grupo, " (n = ", rotulo_num(d$n), ")")
+  d$rotulo <- factor(d$rotulo, levels = rev(d$rotulo))   # 1ª linha da tabela no topo
+
+  com_valor <- d[!is.na(d$mediana), ]
+  sem_valor <- d[is.na(d$mediana), ]
+
+  p <- ggplot(com_valor, aes(y = rotulo)) +
+    geom_linerange(aes(xmin = q1, xmax = q3), colour = cor_destaque, linewidth = 0.8) +
+    geom_point(aes(x = mediana), colour = cor_destaque, size = 2.5) +
+    scale_x_continuous(labels = function(x) rotulo_num(x), limits = c(0, NA),
+                       expand = expansion(mult = c(0, 0.05))) +
+    scale_y_discrete(drop = FALSE) +
+    labs(x = "Dias: mediana (ponto) e 1º a 3º quartil (linha)", y = NULL)
+
+  if (nrow(sem_valor) > 0) {
+    p <- p + geom_text(data = sem_valor, aes(x = 0, y = rotulo),
+                       label = "n insuficiente", hjust = 0, size = 3.2,
+                       colour = cor_texto_sec)
+  }
+  p
+}
+
+# Versões alternativas da seção 5, fixadas antes de ver os resultados.
+# Cada linha de uma tabela de pares é a inspeção que a análise descreve
+# (data_inspecao), com as marcações da D4 dela e a da outra inspeção do
+# par (par_possivel_duplicata).
+versoes_pares <- function(pares) {
+  list(
+    `Principal`                = pares,
+    `Sem multiendereço`        = filter(pares, !licenca_multi_endereco),
+    `Sem possíveis duplicatas` = filter(pares, !possivel_duplicata,
+                                        !coalesce(par_possivel_duplicata, FALSE)),
+    `Sem a pandemia`           = filter(pares, data_inspecao < inicio_pandemia |
+                                          data_inspecao > fim_pandemia)
+  )
+}
+
+# Textos dos achados: "Fail: 30,1% (29,0 a 31,2); ..." e "Alto: 120 dias; ..."
+listar_taxas <- function(tab) {
+  ok <- !is.na(tab$taxa_pct)
+  paste(paste0(as.character(tab[[1]])[ok], ": ",
+               fmt_taxa(tab$taxa_pct[ok], tab$ic_inf_pct[ok], tab$ic_sup_pct[ok])),
+        collapse = "; ")
+}
+listar_medianas <- function(tab) {
+  paste(paste0(as.character(tab$grupo), ": ",
+               ifelse(is.na(tab$mediana), tab$nota,
+                      paste(rotulo_dias(tab$mediana), "dias"))),
+        collapse = "; ")
+}
+
+rotulo_origem <- function(x) {
+  ifelse(as.character(x) == "Fail", "Depois de um Fail", "Depois de um PwC")
+}
+```
+
+# 1. Volume de inspeções
+
+A série vai de 01/2010 até a data de corte, com todos os tipos de inspeção e todos os resultados (D1). O volume não depende do catálogo de violações, então a mudança de procedimento de 07/2018, marcada no gráfico, não quebra a série.
+
+```{r}
+#| label: volume-mensal
+#| fig-height: 3.5
+
+volume_mes <- serie %>%
+  mutate(mes = as.Date(format(data_inspecao, "%Y-%m-01"))) %>%
+  count(mes, name = "inspecoes") %>%
+  # um mês sem nenhuma inspeção apareceria como um buraco, e não como zero
+  tidyr::complete(mes = seq(min(mes), max(mes), by = "month"),
+                  fill = list(inspecoes = 0L))
+
+ggplot(volume_mes, aes(x = mes, y = inspecoes)) +
+  faixa_pandemia() +
+  geom_vline(xintercept = inicio_janela, colour = cor_referencia,
+             linewidth = 0.4, linetype = "dashed") +
+  annotate("text", x = inicio_janela, y = Inf, label = "mudança de procedimento ",
+           hjust = 1, vjust = 1.5, size = 3, colour = cor_texto_sec) +
+  geom_line(colour = cor_destaque, linewidth = 0.6) +
+  scale_x_date(date_breaks = "2 years", date_labels = "%Y") +
+  scale_y_continuous(labels = function(x) rotulo_num(x), limits = c(0, NA)) +
+  labs(x = NULL, y = "Inspeções no mês",
+       title = "Inspeções por mês",
+       subtitle = paste0("Todos os tipos de inspeção, jan/2010 a ", rotulo_mes_ano(data_corte)),
+       caption = legenda_fonte(data_corte))
+```
+
+```{r}
+#| label: volume-anual
+
+volume_ano <- serie %>%
+  mutate(ano           = ano_fator(data_inspecao, inicio_serie),
+         tipo_inspecao = factor(tipo_inspecao, levels = tipos_inspecao)) %>%
+  count(ano, tipo_inspecao) %>%
+  tidyr::pivot_wider(names_from = tipo_inspecao, values_from = n,
+                     values_fill = 0, names_sort = TRUE) %>%
+  mutate(Total = rowSums(across(-ano)))
+
+volume_ano %>%
+  mutate(across(-ano, ~ rotulo_num(.x)), ano = as.character(ano)) %>%
+  rename(Ano = ano) %>%
+  mostrar()
+
+# Para o texto. A mediana de 12 meses pode cair entre dois valores
+# (ex.: 1.570,5); o texto mostra a inspeção inteira, como faz com os dias.
+mediana_mensal <- function(ano) {
+  median(volume_mes$inspecoes[format(volume_mes$mes, "%Y") == as.character(ano)])
+}
+menor_mes <- volume_mes[which.min(volume_mes$inspecoes), ]
+```
+
+São `r rotulo_num(nrow(serie))` inspeções de jan/2010 a `r rotulo_mes_ano(data_corte)`. A mediana mensal foi de `r rotulo_num(mediana_mensal(2019))` inspeções em 2019 e de `r rotulo_num(mediana_mensal(ultimo_ano_completo))` em `r ultimo_ano_completo`, o último ano completo. O mês com menos inspeções foi `r rotulo_mes_ano(menor_mes$mes)`, com `r rotulo_num(menor_mes$inspecoes)`.
+
+# 2. Visitas que não avaliaram a cozinha (D2)
+
+Parte das visitas termina sem avaliar as condições sanitárias: o estabelecimento tinha fechado (Out of Business), o fiscal não conseguiu entrar (No Entry), o estabelecimento não estava pronto (Not Ready) ou não foi encontrado (Business Not Located). Essas visitas ficam fora de toda taxa de reprovação (D2). Aqui elas são o assunto: cada uma é uma ida a campo que não produziu uma avaliação.
+
+## 2.1 Na janela
+
+```{r}
+#| label: nao-avaliou-composicao
+
+composicao_d2 <- janela %>%
+  filter(!avaliou_condicoes) %>%
+  mutate(resultado = factor(resultado, levels = categorias_d2)) %>%
+  count(resultado, .drop = FALSE) %>%
+  mutate(pct_nao    = 100 * n / sum(n),
+         pct_janela = 100 * n / nrow(janela))
+
+composicao_d2 %>%
+  transmute(Resultado = as.character(resultado), Visitas = rotulo_num(n),
+            `% das que não avaliaram` = rotulo_pct(pct_nao),
+            `% de todas as visitas` = rotulo_pct(pct_janela)) %>%
+  bind_rows(tibble(Resultado = "Total",
+                   Visitas = rotulo_num(sum(composicao_d2$n)),
+                   `% das que não avaliaram` = rotulo_pct(100),
+                   `% de todas as visitas` = rotulo_pct(sum(composicao_d2$pct_janela)))) %>%
+  mostrar()
+```
+
+A comparação por tipo de inspeção é **descritiva**, como na seção 3.3 da análise descritiva (D10): os tipos não são amostras da mesma população (D9). A proporção geral inclui todos os tipos, como o número da D2; a D9 separa os tipos na taxa de reprovação, que não é o desfecho aqui.
+
+```{r}
+#| label: nao-avaliou-tipo
+
+por_tipo <- janela %>%
+  mutate(nao_avaliou   = as.integer(!avaliou_condicoes),
+         tipo_inspecao = factor(tipo_inspecao, levels = tipos_inspecao))
+
+ref_tipo_d2       <- grupo_maior(por_tipo, "tipo_inspecao")
+nao_avaliou_geral <- taxa_com_ic(por_tipo, "nao_avaliou")
+nao_avaliou_tipo  <- taxa_com_ic(por_tipo, "nao_avaliou", "tipo_inspecao",
+                                 referencia = ref_tipo_d2)
+v_nao_avaliou     <- v_cramer(por_tipo, "nao_avaliou", "tipo_inspecao")
+
+formatar_ic(nao_avaliou_tipo, "Tipo de inspeção", eventos = "Não avaliaram") %>%
+  mostrar()
+```
+
+```{r}
+#| label: nao-avaliou-tipo-grafico
+#| fig-height: 3
+
+grafico_taxas(nao_avaliou_tipo, ordenar = FALSE) +
+  labs(title = "Visitas que não avaliaram a cozinha, por tipo de inspeção",
+       subtitle = "Todas as visitas da janela",
+       x = "% das visitas, com IC de 95%",
+       caption = legenda_fonte(data_corte))
+```
+
+Na janela, `r fmt_taxa(nao_avaliou_geral$taxa_pct, nao_avaliou_geral$ic_inf_pct, nao_avaliou_geral$ic_sup_pct)` das visitas não avaliaram a cozinha. Referência da comparação: `r ref_tipo_d2`, o tipo com mais visitas. V de Cramér = `r rotulo_num(v_nao_avaliou$v, 3)`. A tabela abaixo abre a proporção de cada tipo nas quatro categorias.
+
+```{r}
+#| label: nao-avaliou-tipo-composicao
+
+d2_tipo <- janela %>%
+  mutate(tipo_inspecao = factor(tipo_inspecao, levels = tipos_inspecao)) %>%
+  group_by(tipo_inspecao) %>%
+  summarise(visitas                = n(),
+            `Out of Business`      = 100 * mean(resultado == "Out of Business"),
+            `No Entry`             = 100 * mean(resultado == "No Entry"),
+            `Not Ready`            = 100 * mean(resultado == "Not Ready"),
+            `Business Not Located` = 100 * mean(resultado == "Business Not Located"),
+            .groups = "drop")
+
+# Mesma regra da D10: tipo com menos de 100 visitas não tem proporção
+d2_tipo %>%
+  mutate(across(all_of(categorias_d2),
+                ~ if_else(visitas >= 100, rotulo_pct(.x), "n insuficiente")),
+         visitas       = rotulo_num(visitas),
+         tipo_inspecao = as.character(tipo_inspecao)) %>%
+  rename(`Tipo de inspeção` = tipo_inspecao, Visitas = visitas) %>%
+  mostrar()
+```
+
+## 2.2 Out of Business desde 2010
+
+A proporção de visitas que encontraram o estabelecimento fechado não depende do catálogo de violações, e a D1 permite segui-la desde 2010. Ela é calculada sobre todas as visitas do ano, de todos os tipos, e não tem referência: a série é para ser lida ao longo do tempo.
+
+```{r}
+#| label: oob-ano
+
+oob <- serie %>%
+  mutate(fechado = as.integer(resultado == "Out of Business"),
+         ano     = ano_fator(data_inspecao, inicio_serie))
+stopifnot("ano fora da série" = !anyNA(oob$ano))
+
+oob_ano <- taxa_com_ic(oob, "fechado", "ano")
+
+formatar_ic(oob_ano, "Ano", eventos = "Out of Business") %>%
+  mostrar()
+
+# Para os achados
+oob_maior <- oob_ano[which.max(oob_ano$taxa_pct), ]
+oob_menor <- oob_ano[which.min(oob_ano$taxa_pct), ]
+```
+
+```{r}
+#| label: oob-ano-grafico
+#| fig-height: 5
+
+grafico_taxas(oob_ano, ordenar = FALSE) +
+  labs(title = "Visitas que encontraram o estabelecimento fechado",
+       subtitle = "Out of Business, em todas as visitas do ano, de todos os tipos",
+       x = "% das visitas, com IC de 95%",
+       caption = legenda_fonte(data_corte))
+```
+
+**Cuidado na leitura.** Out of Business conta visitas que encontraram o estabelecimento fechado, e não fechamentos: um estabelecimento que fecha só aparece aqui se ainda receber uma visita depois de fechar. A proporção mistura, então, o ritmo dos fechamentos com o das visitas a quem já fechou, e não mede quantos estabelecimentos fecharam. A pandemia (03/2020 a 06/2021) cai em 2020 e 2021.
+
+# 3. Frequência das visitas de rotina
+
+Quanto tempo passa entre duas inspeções de rotina do mesmo estabelecimento? Para cada inspeção de rotina conclusiva da janela, conta-se o número de dias desde a inspeção de rotina conclusiva anterior do mesmo estabelecimento. Reinspeções, reclamações e visitas que não avaliaram a cozinha no meio do caminho não interrompem a contagem. Inspeções sem licença válida ficam fora, porque não há como saber a que estabelecimento pertencem (D4).
+
+A busca pela rotina anterior volta até 2010 (D1), mas só as inspeções da janela entram nas tabelas. Começar as tabelas em 2010 faria os primeiros anos mostrarem só intervalos curtos: a rotina anterior de muitos estabelecimentos teria acontecido antes do início dos dados, e só as visitas próximas umas das outras teriam uma anterior registrada.
+
+O mesmo problema existe, menor, dentro da janela: uma inspeção de jul/2018 só enxerga 8,5 anos para trás, e uma de `r rotulo_mes_ano(data_corte)` enxerga `r rotulo_num(as.numeric(data_corte - inicio_serie) / 365.25, 1)`. Para que todos os anos usem a mesma régua, um intervalo só conta se tiver no máximo a distância entre 01/01/2010 e 01/07/2018, o maior intervalo que a primeira inspeção da janela consegue ter nos dados. Um intervalo maior conta como "sem rotina anterior".
+
+```{sql}
+--| label: rotinas-sql
+--| connection: con
+--| output.var: rotinas_seq
+
+-- Rotinas conclusivas com licença válida, da base inteira (desde 2010).
+-- LAG busca a rotina conclusiva anterior do mesmo estabelecimento. A
+-- janela só é filtrada no fim, para que uma inspeção de 07/2018 enxergue
+-- a anterior, de antes de 07/2018. Desempate no mesmo dia pelo
+-- inspection_id, como na view inspecoes_sequencia.
+-- ORDER BY no fim: sem ele, o DuckDB não garante a ordem das linhas, e o
+-- data frame poderia mudar de uma renderização para outra.
+WITH rotinas AS (
+    SELECT
+        inspection_id,
+        estab_id,
+        data_inspecao,
+        dentro_janela,
+        grupo_estabelecimento,
+        risco,
+        reprovou,
+        licenca_multi_endereco,
+        possivel_duplicata,
+        LAG(data_inspecao)      OVER w AS data_anterior,
+        LAG(resultado)          OVER w AS resultado_anterior,
+        LAG(dentro_janela)      OVER w AS anterior_na_janela,
+        LAG(possivel_duplicata) OVER w AS anterior_possivel_duplicata
+    FROM inspecoes
+    WHERE estab_id IS NOT NULL
+      AND tipo_inspecao = 'Rotina'
+      AND avaliou_condicoes
+    WINDOW w AS (PARTITION BY estab_id ORDER BY data_inspecao, inspection_id)
+)
+SELECT
+    *,
+    data_inspecao - data_anterior AS dias_desde_anterior
+FROM rotinas
+WHERE dentro_janela
+ORDER BY inspection_id
+```
+
+```{r}
+#| label: rotinas-preparo
+
+# Maior intervalo que uma inspeção de 01/07/2018 consegue ter nos dados
+limite_dias <- as.numeric(inicio_janela - inicio_serie)
+
+rotinas_seq <- rotinas_seq %>%
+  mutate(risco = factor(risco, levels = niveis_risco),
+         ano   = ano_fator(data_inspecao, inicio_janela),
+         # mesma régua para todos os anos: acima do limite, sem rotina anterior
+         dias_desde_anterior = if_else(dias_desde_anterior > limite_dias,
+                                       NA_real_, as.numeric(dias_desde_anterior)),
+         # marcação da outra inspeção do par, usada na seção 5
+         par_possivel_duplicata = anterior_possivel_duplicata)
+stopifnot("risco fora da D5"   = !anyNA(rotinas_seq$risco),
+          "ano fora da janela" = !anyNA(rotinas_seq$ano))
+
+dias_geral <- resumir_dias(mutate(rotinas_seq, total = "Todas"), "total", "dias_desde_anterior")
+dias_risco <- resumir_dias(rotinas_seq, "risco", "dias_desde_anterior")
+dias_ano   <- resumir_dias(rotinas_seq, "ano", "dias_desde_anterior")
+```
+
+Em todas as rotinas da janela, a mediana é de `r rotulo_dias(dias_geral$mediana)` dias desde a rotina anterior (1º a 3º quartil: `r rotulo_dias(dias_geral$q1)` a `r rotulo_dias(dias_geral$q3)`; percentil 90: `r rotulo_dias(dias_geral$p90)`). Ficam sem intervalo `r rotulo_num(dias_geral$sem_intervalo)` inspeções, sem rotina conclusiva anterior do mesmo estabelecimento nos `r rotulo_num(limite_dias)` dias anteriores; `r rotulo_num(sum(!is.na(rotinas_seq$data_anterior)) - dias_geral$n)` delas têm uma anterior mais distante que esse limite. Há `r rotulo_num(sum(rotinas_seq$dias_desde_anterior == 0, na.rm = TRUE))` intervalos de 0 dias, com duas rotinas no mesmo dia; eles ficam nas tabelas e saem na versão sem possíveis duplicatas (seção 5) quando uma das duas inspeções está marcada.
+
+## 3.1 Por risco
+
+O risco define a frequência das inspeções de rotina (D4). A tabela mostra a frequência observada, e não a regra.
+
+```{r}
+#| label: frequencia-risco
+
+formatar_dias(dias_risco, "Risco") %>%
+  mostrar()
+```
+
+```{r}
+#| label: frequencia-risco-grafico
+#| fig-height: 2.5
+
+grafico_dias(dias_risco) +
+  labs(title = "Dias desde a rotina anterior, por risco",
+       subtitle = "Inspeções de rotina conclusivas da janela",
+       caption = legenda_fonte(data_corte))
+```
+
+## 3.2 Por ano
+
+Os anos usam os mesmos rótulos da descritiva: 2018 e o último ano estão incompletos. A pandemia (03/2020 a 06/2021) cai em 2020 e 2021.
+
+```{r}
+#| label: frequencia-ano
+
+formatar_dias(dias_ano, "Ano") %>%
+  mostrar()
+```
+
+```{r}
+#| label: frequencia-ano-grafico
+#| fig-height: 3.5
+
+grafico_dias(dias_ano) +
+  labs(title = "Dias desde a rotina anterior, por ano da inspeção",
+       subtitle = "Inspeções de rotina conclusivas da janela",
+       caption = legenda_fonte(data_corte))
+```
+
+# 4. Depois de um Fail (D6)
+
+A D6 liga cada reinspeção à inspeção que a gerou. Esta seção olha essa relação pelos dois lados: a partir do Fail, qual é a próxima visita ao estabelecimento e quando ela acontece (4.1); a partir da reinspeção, quantas se ligam a uma origem (4.2) e o que elas encontram (4.3).
+
+## 4.1 A próxima visita depois de um Fail
+
+Entram os Fails da janela, de qualquer tipo de inspeção, ocorridos até 180 dias antes da data de corte: um Fail mais recente ainda não teve tempo de receber a próxima visita, e só os retornos rápidos apareceriam (D6). Assim, todo Fail desta seção tem pelo menos 180 dias de acompanhamento, e a seção olha esses 180 dias para todos. A próxima visita é a inspeção seguinte do mesmo estabelecimento, de qualquer tipo e resultado, tirada da view `inspecoes_sequencia`, se ela aconteceu em até 180 dias; senão, o Fail conta como "nenhuma visita em 180 dias". Sem esse horizonte comum, um Fail antigo poderia mostrar uma visita anos depois, e um recente não teria como mostrar.
+
+A seção descreve a distribuição dos intervalos sem usar o N da D6. A proporção de Fails com nova visita em até N dias seria circular: o N é o percentil 95 desses mesmos intervalos.
+
+```{sql}
+--| label: fails-sql
+--| connection: con
+--| output.var: fails_seq
+
+-- Fails da janela até 180 dias antes da data de corte: a mesma censura do
+-- N da D6. A visita seguinte vem da view inspecoes_sequencia (LEAD por
+-- estabelecimento, sobre a base inteira). Os dois JOINs trazem as
+-- marcações da D4 do Fail e da visita seguinte, usadas na seção 5.
+SELECT
+    s.inspection_id,
+    s.estab_id,
+    s.data_inspecao,
+    s.tipo_seguinte,
+    s.data_seguinte,
+    s.dias_ate_seguinte,
+    s.possivel_duplicata,
+    i.licenca_multi_endereco,
+    seg.possivel_duplicata AS seguinte_possivel_duplicata
+FROM inspecoes_sequencia AS s
+JOIN inspecoes AS i
+  ON i.inspection_id = s.inspection_id
+LEFT JOIN inspecoes AS seg
+  ON seg.inspection_id = s.id_seguinte
+CROSS JOIN parametros_d6 AS p
+WHERE s.resultado = 'Fail'
+  AND s.dentro_janela
+  AND s.data_inspecao <= p.data_corte - 180
+ORDER BY s.inspection_id
+```
+
+```{r}
+#| label: fails-preparo
+
+horizonte  <- 180   # dias de acompanhamento que todo Fail desta seção tem (D6)
+sem_visita <- paste("Nenhuma visita em", horizonte, "dias")
+
+# Têm de ser os mesmos Fails do cálculo do N (tabela parametros_d6)
+stopifnot("Fails diferentes dos usados no N da D6" =
+            nrow(fails_seq) == d6$fails_usados &&
+            sum(is.na(fails_seq$dias_ate_seguinte)) == d6$fails_sem_seguinte)
+
+fails_seq <- fails_seq %>%
+  mutate(no_horizonte = coalesce(dias_ate_seguinte <= horizonte, FALSE),
+         proxima      = factor(if_else(no_horizonte, tipo_seguinte, sem_visita),
+                               levels = c(tipos_inspecao, sem_visita)),
+         dias_proxima = if_else(no_horizonte, as.numeric(dias_ate_seguinte), NA_real_),
+         proxima_reinspecao = as.integer(proxima == "Reinspeção"),
+         # marcação da outra inspeção do par, usada na seção 5; sem visita
+         # no horizonte, o par é só o Fail
+         par_possivel_duplicata = no_horizonte & seguinte_possivel_duplicata)
+stopifnot("tipo da visita seguinte fora da D5" = !anyNA(fails_seq$proxima))
+
+fails_sem_licenca <- sum(janela$resultado == "Fail" & is.na(janela$estab_id) &
+                           janela$data_inspecao <= data_corte - horizonte)
+
+reinsp_seguinte <- taxa_com_ic(fails_seq, "proxima_reinspecao")
+dias_fails      <- resumir_dias(mutate(fails_seq, total = "Todos"), "total", "dias_proxima")
+```
+
+```{r}
+#| label: fails-seguinte
+
+dias_por_tipo <- resumir_dias(filter(fails_seq, no_horizonte), "proxima", "dias_proxima")
+
+fails_seq %>%
+  count(proxima) %>%
+  mutate(pct = 100 * n / sum(n)) %>%
+  left_join(dias_por_tipo, by = c("proxima" = "grupo"), suffix = c("", "_dias")) %>%
+  transmute(`Próxima visita, em até 180 dias` = as.character(proxima),
+            Fails             = rotulo_num(n),
+            `% dos Fails`     = rotulo_pct(pct),
+            `Mediana (dias)`  = ifelse(is.na(mediana), nota, rotulo_dias(mediana)),
+            `1º a 3º quartil` = ifelse(is.na(mediana), NA,
+                                       paste0(rotulo_dias(q1), " a ", rotulo_dias(q3))),
+            `Percentil 90`    = ifelse(is.na(mediana), NA, rotulo_dias(p90))) %>%
+  mostrar()
+```
+
+```{r}
+#| label: fails-curva
+#| fig-height: 3.5
+
+# % de TODOS os Fails que já tiveram uma nova visita até cada dia. O
+# denominador inclui os Fails sem visita em 180 dias, por isso a curva
+# pode terminar abaixo de 100%.
+curva <- tibble(dias = 0:horizonte) %>%
+  mutate(pct = 100 * sapply(dias, function(d) {
+    sum(fails_seq$dias_proxima <= d, na.rm = TRUE)
+  }) / nrow(fails_seq))
+
+ggplot(curva, aes(x = dias, y = pct)) +
+  geom_step(colour = cor_destaque, linewidth = 0.6) +
+  scale_x_continuous(breaks = seq(0, 180, by = 30)) +
+  scale_y_continuous(labels = function(x) rotulo_pct(x, casas = NULL),
+                     limits = c(0, 100)) +
+  labs(x = "Dias desde o Fail", y = "% dos Fails",
+       title = "Fails que já tiveram uma nova visita ao estabelecimento",
+       subtitle = "Visita de qualquer tipo; Fails da janela até 180 dias antes da data de corte",
+       caption = legenda_fonte(data_corte))
+```
+
+São `r rotulo_num(nrow(fails_seq))` Fails. Em até 180 dias, a próxima visita foi uma reinspeção em `r fmt_taxa(reinsp_seguinte$taxa_pct, reinsp_seguinte$ic_inf_pct, reinsp_seguinte$ic_sup_pct)` deles, e `r rotulo_num(dias_fails$sem_intervalo)` não tiveram nenhuma visita nesse prazo. Entre os que tiveram, a visita veio em mediana após `r rotulo_dias(dias_fails$mediana)` dias (1º a 3º quartil: `r rotulo_dias(dias_fails$q1)` a `r rotulo_dias(dias_fails$q3)`; percentil 90: `r rotulo_dias(dias_fails$p90)`). Outros `r rotulo_num(fails_sem_licenca)` Fails do mesmo período não têm licença válida e ficam fora (D4).
+
+## 4.2 A ligação das reinspeções (D6)
+
+Pela D6, cada reinspeção se liga à última inspeção conclusiva anterior do mesmo estabelecimento, se ela foi Fail ou Pass w/ Conditions e aconteceu até N dias antes. Nesta versão dos dados, N = `r d6$n_dias` dias. A tabela mostra quantas reinspeções da janela ganharam uma origem e por que as outras não ganharam.
+
+```{sql}
+--| label: reinspecoes-sql
+--| connection: con
+--| output.var: reinspecoes
+
+-- Reinspeções da janela com a origem da D6. A view já deixa de fora as
+-- reinspeções sem licença válida (D4); elas são contadas à parte, no R.
+-- Os JOINs trazem o resultado da própria reinspeção e as marcações da D4
+-- da reinspeção e da origem, usadas na seção 5.
+SELECT
+    r.inspection_id,
+    r.estab_id,
+    r.data_inspecao,
+    r.data_origem,
+    r.resultado,
+    r.resultado_origem,
+    r.origem_nao_identificada,
+    r.motivo_sem_origem,
+    r.possivel_duplicata,
+    i.avaliou_condicoes,
+    i.reprovou,
+    i.licenca_multi_endereco,
+    o.possivel_duplicata AS origem_possivel_duplicata
+FROM reinspecoes_origem AS r
+JOIN inspecoes AS i
+  ON i.inspection_id = r.inspection_id
+LEFT JOIN inspecoes AS o
+  ON o.inspection_id = r.id_origem
+WHERE r.dentro_janela
+ORDER BY r.inspection_id
+```
+
+```{r}
+#| label: ligacao-d6
+
+# Funil fechado: ligadas + sem origem (banco) + sem licença (.rds) = todas
+reinsp_sem_licenca <- sum(janela$tipo_inspecao == "Reinspeção" & is.na(janela$estab_id))
+stopifnot("funil das reinspeções não fecha com o .rds" =
+            nrow(reinspecoes) + reinsp_sem_licenca ==
+              sum(janela$tipo_inspecao == "Reinspeção"))
+
+situacoes <- c(
+  "ligada a uma origem"       = "Ligada a uma origem: Fail ou PwC até N dias antes",
+  "anterior a mais de N dias" = "Sem origem: a conclusiva anterior foi há mais de N dias",
+  "anterior foi Pass"         = "Sem origem: a conclusiva anterior foi Pass",
+  "sem conclusiva anterior"   = "Sem origem: não há conclusiva anterior"
+)
+situacao <- coalesce(reinspecoes$motivo_sem_origem, "ligada a uma origem")
+stopifnot("motivo sem origem fora da view" = all(situacao %in% names(situacoes)))
+
+funil_d6 <- tibble(situacao = factor(situacao, levels = names(situacoes))) %>%
+  count(situacao, .drop = FALSE) %>%
+  mutate(rotulo = situacoes[as.character(situacao)]) %>%
+  select(rotulo, n) %>%
+  bind_rows(tibble(rotulo = "Sem licença válida: fora da D6 (D4)", n = reinsp_sem_licenca)) %>%
+  mutate(rotulo = gsub("N dias", paste(d6$n_dias, "dias"), rotulo),
+         pct    = 100 * n / sum(n))
+
+funil_d6 %>%
+  transmute(Situação = rotulo, Reinspeções = rotulo_num(n),
+            `% das reinspeções` = rotulo_pct(pct)) %>%
+  bind_rows(tibble(Situação = "Total", Reinspeções = rotulo_num(sum(funil_d6$n)),
+                   `% das reinspeções` = rotulo_pct(100))) %>%
+  mostrar()
+```
+
+## 4.3 O que as reinspeções encontram
+
+Entram só as reinspeções ligadas a uma origem, separadas por ela: depois de um Fail ou depois de um Pass w/ Conditions. A reinspeção só existe por causa de um resultado anterior, então ela nunca entra numa taxa junto com outros tipos de inspeção (D9).
+
+```{r}
+#| label: reinspecoes-composicao
+
+ligadas <- reinspecoes %>%
+  filter(!origem_nao_identificada) %>%
+  mutate(origem = factor(resultado_origem, levels = c("Fail", "Pass w/ Conditions")),
+         # marcação da outra inspeção do par, usada na seção 5
+         par_possivel_duplicata = origem_possivel_duplicata)
+stopifnot("origem fora de Fail e PwC" = !anyNA(ligadas$origem))
+
+achados_reinsp <- c(names(cores_resultado), "Não avaliou a cozinha")
+
+composicao_reinsp <- ligadas %>%
+  mutate(achado = factor(if_else(avaliou_condicoes, resultado, "Não avaliou a cozinha"),
+                         levels = achados_reinsp)) %>%
+  count(origem, achado, .drop = FALSE) %>%
+  group_by(origem) %>%
+  mutate(total = sum(n), pct = 100 * n / total) %>%
+  ungroup()
+
+# Mesma regra da D10: origem com menos de 100 reinspeções não tem proporção
+composicao_reinsp %>%
+  mutate(celula = if_else(total >= 100, rotulo_pct(pct), "n insuficiente")) %>%
+  select(origem, total, achado, celula) %>%
+  tidyr::pivot_wider(names_from = achado, values_from = celula) %>%
+  mutate(origem = rotulo_origem(origem), total = rotulo_num(total)) %>%
+  rename(Origem = origem, Reinspeções = total) %>%
+  mostrar()
+```
+
+```{r}
+#| label: reinspecoes-grafico
+#| fig-height: 2.2
+
+barras <- ligadas %>%
+  filter(avaliou_condicoes) %>%
+  count(origem, resultado) %>%
+  group_by(origem) %>%
+  mutate(total = sum(n), pct = 100 * n / total) %>%
+  ungroup() %>%
+  filter(total >= 100) %>%                                   # D10
+  mutate(resultado = factor(resultado, levels = names(cores_resultado)),
+         rotulo    = paste0(rotulo_origem(origem), " (n = ", rotulo_num(total), ")"),
+         rotulo    = factor(rotulo, levels = rev(unique(rotulo[order(origem)]))))
+
+ggplot(barras, aes(x = pct, y = rotulo, fill = resultado)) +
+  geom_col(width = 0.6, colour = "white", linewidth = 0.5,
+           position = position_stack(reverse = TRUE)) +
+  geom_text(aes(label = ifelse(pct >= 5, rotulo_pct(pct, casas = 0), "")),
+            position = position_stack(vjust = 0.5, reverse = TRUE), size = 3.2) +
+  scale_fill_resultado() +
+  scale_x_continuous(labels = function(x) rotulo_pct(x, casas = NULL),
+                     expand = expansion(mult = c(0, 0.01))) +
+  labs(x = "% das reinspeções conclusivas", y = NULL,
+       title = "Resultado da reinspeção, pela origem",
+       subtitle = "Reinspeções conclusivas ligadas a uma origem (D6)",
+       caption = legenda_fonte(data_corte))
+```
+
+Das `r rotulo_num(nrow(ligadas))` reinspeções ligadas, `r rotulo_num(sum(!ligadas$avaliou_condicoes))` não avaliaram a cozinha e ficam fora da taxa abaixo (D2).
+
+```{r}
+#| label: reinspecoes-taxa
+
+conclusivas_ligadas <- filter(ligadas, avaliou_condicoes)
+ref_origem    <- grupo_maior(conclusivas_ligadas, "origem")
+reinsp_origem <- taxa_com_ic(conclusivas_ligadas, "reprovou", "origem",
+                             referencia = ref_origem)
+
+formatar_ic(reinsp_origem, "Origem") %>%
+  mostrar()
+```
+
+```{r}
+#| label: reinspecoes-taxa-grafico
+#| fig-height: 1.8
+
+grafico_taxas(reinsp_origem, ordenar = FALSE) +
+  labs(title = "Reprovação na reinspeção, pela origem",
+       subtitle = "Reinspeções conclusivas ligadas a uma origem (D6)",
+       caption = legenda_fonte(data_corte))
+```
+
+Referência: origem `r ref_origem`, a com mais reinspeções.
+
+::: {.callout-note title="Exploratório: Fail × PwC como origem"}
+A diferença entre as duas origens não está na lista de comparações da D10, e por isso é exploratória. As duas reinspeções também não seguem a mesma situação: uma vem depois de violações que não puderam ser corrigidas durante a inspeção, e a outra, depois de violações corrigidas na hora (D3). A diferença descreve as reinspeções, e não os estabelecimentos.
+:::
+
+# 5. Sensibilidade
+
+As análises das seções 3 e 4 são sobre pares de inspeções do mesmo estabelecimento: uma rotina e a rotina anterior (3), um Fail e a visita seguinte (4.1), uma reinspeção e a sua origem (4.3). Cada uma é refeita em três versões, fixadas antes de ver os resultados:
+
+- **Sem licenças multiendereço (D4):** saem os pares das licenças que aparecem em mais de um endereço.
+- **Sem possíveis duplicatas (D4):** sai o par em que qualquer uma das duas inspeções está marcada como possível duplicata.
+- **Sem a pandemia (D1):** saem as inspeções de 03/2020 a 06/2021, como na descritiva. A data que conta é a da inspeção que a análise descreve: a rotina (seção 3), o Fail (4.1) e a reinspeção (4.3). Um intervalo que começou antes da pandemia e terminou depois dela continua na versão. Tirar todo intervalo que encosta na pandemia seria pior: um intervalo longo tem mais chance de encostar em qualquer período, e a mediana encolheria mesmo sem nenhum efeito da pandemia.
+
+Nas taxas com referência vale a regra da descritiva: a conclusão sobre um grupo muda quando a classe do IC da sua diferença muda (acima de zero, abaixo de zero ou incluindo o zero). Medianas de dias e proporções sem grupo não têm classe: as versões aparecem lado a lado, sem regra de conclusão.
+
+## 5.1 Frequência das visitas de rotina
+
+Mediana de dias desde a rotina anterior, com o 1º e o 3º quartil entre parênteses.
+
+```{r}
+#| label: sens-frequencia
+
+sens_freq <- versoes_pares(rotinas_seq)
+dias_versoes <- lapply(sens_freq, resumir_dias, grupo = "risco",
+                       dias = "dias_desde_anterior")
+
+bind_rows(lapply(names(dias_versoes), function(v) {
+  tibble(Risco = as.character(dias_versoes[[v]]$grupo), versao = v,
+         valor = celula_dias(dias_versoes[[v]]))
+})) %>%
+  bind_rows(tibble(Risco = "Intervalos, todos os riscos", versao = names(sens_freq),
+                   valor = rotulo_num(sapply(sens_freq, function(d) {
+                     sum(!is.na(d$dias_desde_anterior))
+                   })))) %>%
+  tidyr::pivot_wider(names_from = versao, values_from = valor) %>%
+  mostrar()
+```
+
+## 5.2 Depois de um Fail
+
+```{r}
+#| label: sens-fails
+
+sens_fails <- versoes_pares(fails_seq)
+
+bind_rows(lapply(names(sens_fails), function(v) {
+  d    <- sens_fails[[v]]
+  taxa <- taxa_com_ic(d, "proxima_reinspecao")
+  dias <- resumir_dias(mutate(d, total = "Todos"), "total", "dias_proxima")
+  tibble(Versão = v, Fails = rotulo_num(nrow(d)),
+         `Próxima visita em 180 dias é reinspeção (IC 95%)` =
+           ifelse(is.na(taxa$taxa_pct), taxa$nota,
+                  fmt_taxa(taxa$taxa_pct, taxa$ic_inf_pct, taxa$ic_sup_pct)),
+         `Dias até a visita: mediana (quartis)` = celula_dias(dias))
+})) %>%
+  mostrar()
+```
+
+## 5.3 O que as reinspeções encontram
+
+```{r}
+#| label: sens-reinspecoes
+
+sens_reinsp <- lapply(versoes_pares(conclusivas_ligadas), taxa_com_ic,
+                      desfecho = "reprovou", grupo = "origem", referencia = ref_origem)
+
+versoes_origem <- bind_rows(lapply(names(sens_reinsp)[-1], function(v) {
+  comparar_versoes(sens_reinsp[["Principal"]], sens_reinsp[[v]],
+                   "Principal", "Versão alternativa") %>%
+    mutate(Versão = v, .before = 1)
+}))
+mostrar(versoes_origem)
+```
+
+As reinspeções conclusivas ligadas são `r rotulo_num(nrow(conclusivas_ligadas))` na versão principal; `r paste(paste0(rotulo_num(sapply(versoes_pares(conclusivas_ligadas), nrow)[-1]), " ", tolower(names(sens_reinsp)[-1])), collapse = "; ")`.
+
+# 6. Exploratório
+
+::: {.callout-warning title="Seção exploratória (D10)"}
+As análises desta seção não estão na lista de comparações pré-especificadas da D10. Elas foram definidas antes da primeira renderização, como o resto do documento, mas servem para levantar hipóteses: um padrão encontrado aqui é uma pergunta para outra análise, e não uma conclusão.
+:::
+
+## 6.1 O Pass w/ Conditions mês a mês
+
+A seção 8.4 da descritiva separou a não conformidade da rotina em Fail e PwC, ano a ano, e deixou em aberto por que o PwC mudou: adaptação dos estabelecimentos ao procedimento de 07/2018 ou mudança na forma de aplicar e registrar o PwC. Esta seção não decide entre as duas. Ela olha dois sinais, com a leitura fixada antes de ver os dados:
+
+- **A forma da mudança no tempo.** Uma mudança em degrau, concentrada em poucos meses, aponta para um evento com data, como uma regra ou orientação nova, que pode ser procurado nos documentos da prefeitura. Uma mudança gradual, ao longo de anos, combina tanto com adaptação quanto com mudanças lentas na prática dos fiscais. Nenhuma das duas formas separa sozinha as duas explicações.
+- **Os itens de violação.** Se a frequência dos itens mais citados mudar junto com o PwC, a mudança aparece também no que os fiscais registram como violação. Se os itens ficarem estáveis enquanto o PwC muda, a mudança do PwC não veio acompanhada de uma mudança nos itens mais registrados.
+
+A população é a mesma da taxa principal da descritiva: inspeções de rotina conclusivas da janela (D2, D9).
+
+```{r}
+#| label: pwc-mensal
+
+rotina <- janela %>%
+  filter(avaliou_condicoes, tipo_inspecao == "Rotina") %>%   # D2, D9
+  mutate(mes = as.Date(format(data_inspecao, "%Y-%m-01")),
+         pwc = as.integer(resultado == "Pass w/ Conditions"))
+
+pwc_mes  <- taxa_com_ic(rotina, "pwc", "mes")
+fail_mes <- taxa_com_ic(rotina, "reprovou", "mes")
+```
+
+```{r}
+#| label: pwc-mensal-grafico
+#| fig-height: 4
+
+series_mes <- bind_rows(`Pass w/ Conditions` = pwc_mes, Fail = fail_mes,
+                        .id = "resultado") %>%
+  mutate(resultado = factor(resultado, levels = names(cores_resultado)))
+
+# na.rm = TRUE: um mês com n insuficiente (NA) no meio da série vira uma
+# quebra na faixa e na linha, sem o aviso "Removed rows" no documento
+ggplot(series_mes, aes(x = mes, y = taxa_pct, colour = resultado, fill = resultado)) +
+  faixa_pandemia() +
+  geom_ribbon(aes(ymin = ic_inf_pct, ymax = ic_sup_pct), alpha = 0.25, colour = NA,
+              na.rm = TRUE) +
+  geom_line(linewidth = 0.6, na.rm = TRUE) +
+  scale_colour_resultado() +
+  scale_fill_resultado() +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+  scale_y_continuous(labels = function(x) rotulo_pct(x, casas = NULL), limits = c(0, NA)) +
+  labs(x = NULL, y = "% das inspeções de rotina",
+       title = "Pass w/ Conditions e Fail por mês, com IC de 95%",
+       subtitle = "Inspeções de rotina conclusivas; mês com menos de 100 inspeções fica em branco (D10)",
+       caption = legenda_fonte(data_corte))
+```
+
+Os 12 primeiros e os 12 últimos meses da janela, lado a lado:
+
+```{r}
+#| label: pwc-extremos
+
+fim_primeiros  <- seq(inicio_janela, by = "12 months", length.out = 2)[2]
+inicio_ultimos <- seq(as.Date(format(data_corte, "%Y-%m-01")), by = "-11 months",
+                      length.out = 2)[2]
+nome_primeiros <- paste0("12 primeiros meses (", rotulo_mes_ano(inicio_janela), " a ",
+                         rotulo_mes_ano(fim_primeiros - 1), ")")
+nome_ultimos   <- paste0("12 últimos meses (", rotulo_mes_ano(inicio_ultimos), " a ",
+                         rotulo_mes_ano(data_corte), ")")
+
+extremos <- rotina %>%
+  mutate(periodo = case_when(data_inspecao <  fim_primeiros  ~ nome_primeiros,
+                             data_inspecao >= inicio_ultimos ~ nome_ultimos)) %>%
+  filter(!is.na(periodo))
+
+pwc_extremos  <- taxa_com_ic(extremos, "pwc", "periodo", referencia = nome_primeiros)
+fail_extremos <- taxa_com_ic(extremos, "reprovou", "periodo", referencia = nome_primeiros)
+
+# Diferença "12 últimos menos 12 primeiros", para os achados
+dif_extremos <- function(tab) {
+  linha <- tab[!is.na(tab$dif_ic_inf_pp), ]
+  fmt_dif(linha$dif_pp, linha$dif_ic_inf_pp, linha$dif_ic_sup_pp)
+}
+
+bind_rows(
+  formatar_ic(pwc_extremos, "Período", eventos = "Eventos") %>%
+    mutate(Resultado = "Pass w/ Conditions", .before = 1),
+  formatar_ic(fail_extremos, "Período", eventos = "Eventos") %>%
+    mutate(Resultado = "Fail", .before = 1)
+) %>%
+  mostrar()
+```
+
+O mapa de calor mostra, para os 15 itens de violação mais frequentes na janela, a porcentagem das inspeções de rotina de cada ano em que o item aparece. O recorte é o da seção 5 da descritiva: os Fails sem violação registrada ficam fora (D7).
+
+```{r}
+#| label: itens-ano
+#| fig-height: 6
+#| fig-width: 9
+
+rotina_conteudo <- rotina %>%
+  filter(!fail_sem_violacao) %>%                                  # D7
+  mutate(ano = ano_fator(data_inspecao, inicio_janela))
+
+# Um item conta uma vez por inspeção, mesmo se observado mais de uma vez (D7)
+itens_ano <- violacoes %>%
+  distinct(inspection_id, numero, descricao) %>%
+  inner_join(select(rotina_conteudo, inspection_id, ano), by = "inspection_id") %>%
+  count(ano, numero, descricao, name = "inspecoes")
+
+top15 <- itens_ano %>%
+  group_by(numero, descricao) %>%
+  summarise(inspecoes = sum(inspecoes), .groups = "drop") %>%
+  slice_max(inspecoes, n = 15, with_ties = FALSE)
+
+rotulo_item <- function(numero, descricao) {
+  paste0(numero, " · ", descricao_curta(descricao, 45))
+}
+
+mapa_itens <- itens_ano %>%
+  semi_join(top15, by = "numero") %>%
+  # item ausente num ano vira 0%, e não uma célula vazia
+  tidyr::complete(ano, tidyr::nesting(numero, descricao), fill = list(inspecoes = 0L)) %>%
+  left_join(count(rotina_conteudo, ano, name = "inspecoes_ano"), by = "ano") %>%
+  mutate(pct    = 100 * inspecoes / inspecoes_ano,
+         rotulo = factor(rotulo_item(numero, descricao),
+                         levels = rev(rotulo_item(top15$numero, top15$descricao))))
+
+# Texto branco nas células escuras e preto nas claras
+limiar <- mean(range(mapa_itens$pct, na.rm = TRUE))
+
+ggplot(mapa_itens, aes(x = ano, y = rotulo, fill = pct)) +
+  geom_tile(colour = "white", linewidth = 0.6) +
+  geom_text(aes(label = rotulo_num(pct), colour = pct > limiar), size = 2.7) +
+  scale_colour_manual(values = c(`TRUE` = "white", `FALSE` = "black"), guide = "none") +
+  scale_fill_mapa(name = "% das\ninspeções\ndo ano") +
+  scale_x_discrete(labels = function(x) sub(", ", "\n", x), expand = c(0, 0)) +
+  scale_y_discrete(expand = c(0, 0)) +
+  guides(fill = guide_colourbar(barheight = unit(12, "lines"))) +
+  labs(x = NULL, y = NULL,
+       title = "Os 15 itens de violação mais frequentes, por ano",
+       subtitle = "% das inspeções de rotina conclusivas do ano em que o item aparece",
+       caption = legenda_fonte(data_corte)) +
+  # legenda à direita: no topo, a barra fica curta e os rótulos se sobrepõem
+  theme(panel.grid = element_blank(), legend.position = "right")
+```
+
+## 6.2 O resultado anterior e o seguinte
+
+O resultado da rotina anterior ajuda a prever o da seguinte? Para cada inspeção de rotina conclusiva da janela, olha-se a rotina conclusiva anterior do mesmo estabelecimento, desde que ela também esteja na janela: antes de 07/2018 o procedimento era outro, e um PwC de lá não quer dizer o mesmo que um de depois (D1). Os pares vêm da mesma consulta da seção 3. Entre as duas rotinas pode ter havido reinspeções; elas não entram no par.
+
+A leitura foi fixada antes de ver os dados: o V de Cramér do resultado anterior é comparado com o do tipo de estabelecimento e o do risco, na mesma população. Se o resultado anterior explicar mais da variância da reprovação que esses dois, o histórico do próprio estabelecimento diz mais sobre a próxima inspeção que a categoria a que ele pertence.
+
+```{r}
+#| label: persistencia
+
+pares <- rotinas_seq %>%
+  filter(!is.na(resultado_anterior), anterior_na_janela) %>%
+  mutate(anterior = factor(resultado_anterior, levels = names(cores_resultado)))
+stopifnot("resultado anterior fora de Pass, PwC e Fail" = !anyNA(pares$anterior))
+
+ref_anterior <- grupo_maior(pares, "anterior")
+persistencia <- taxa_com_ic(pares, "reprovou", "anterior", referencia = ref_anterior)
+
+formatar_ic(persistencia, "Resultado da rotina anterior") %>%
+  mostrar()
+```
+
+```{r}
+#| label: persistencia-grafico
+#| fig-height: 2.2
+
+grafico_taxas(persistencia, ordenar = FALSE) +
+  labs(title = "Reprovação na rotina, pelo resultado da rotina anterior",
+       subtitle = "Pares de rotinas conclusivas consecutivas, as duas na janela",
+       caption = legenda_fonte(data_corte))
+```
+
+```{r}
+#| label: persistencia-v
+
+v_pares <- bind_rows(
+  `Resultado da rotina anterior` = v_cramer(pares, "reprovou", "anterior"),
+  `Tipo de estabelecimento`      = v_cramer(pares, "reprovou", "grupo_estabelecimento"),
+  Risco                          = v_cramer(pares, "reprovou", "risco"),
+  .id = "agrupamento"
+)
+
+v_pares %>%
+  transmute(Agrupamento = agrupamento, Grupos = grupos,
+            `V de Cramér` = rotulo_num(v, 3),
+            `V² (% da variância da reprovação)` = rotulo_pct(v2_pct, 2)) %>%
+  mostrar()
+```
+
+Referência: rotina anterior com `r ref_anterior`, o resultado mais comum. São `r rotulo_num(nrow(pares))` pares; ficam fora `r rotulo_num(nrow(rotinas_seq) - nrow(pares))` rotinas sem rotina conclusiva anterior na janela.
+
+**Cuidado na leitura.** A associação não é causal: estabelecimentos que reprovam mais tendem a reprovar nas duas visitas, sem que o primeiro Fail cause o segundo. Ela também não mede o efeito da fiscalização: pela regressão à média, quem reprovou num dia atípico tende a voltar ao seu nível normal na visita seguinte, então comparar a reprovação depois de um Fail com o próprio Fail não diz se a fiscalização corrigiu o estabelecimento.
+
+As versões alternativas da seção 5 valem para estes pares:
+
+```{r}
+#| label: persistencia-sensibilidade
+
+sens_persist <- lapply(versoes_pares(pares), taxa_com_ic,
+                       desfecho = "reprovou", grupo = "anterior", referencia = ref_anterior)
+
+versoes_persist <- bind_rows(lapply(names(sens_persist)[-1], function(v) {
+  comparar_versoes(sens_persist[["Principal"]], sens_persist[[v]],
+                   "Principal", "Versão alternativa") %>%
+    mutate(Versão = v, .before = 1)
+}))
+mostrar(versoes_persist)
+```
+
+# 7. Achados
+
+Esta lista é gerada a partir dos números, sem texto escrito à mão, para que nenhuma frase tenha sido escolhida depois de ver os resultados. Os itens 9 e 10 são exploratórios, e o 7 tem uma parte exploratória.
+
+1. **Volume:** `r rotulo_num(nrow(serie))` inspeções de jan/2010 a `r rotulo_mes_ano(data_corte)`. Mediana mensal de `r rotulo_num(mediana_mensal(2019))` em 2019 e de `r rotulo_num(mediana_mensal(ultimo_ano_completo))` em `r ultimo_ano_completo`. Menor mês: `r rotulo_mes_ano(menor_mes$mes)`, com `r rotulo_num(menor_mes$inspecoes)` inspeções.
+2. **Visitas que não avaliaram a cozinha:** `r fmt_taxa(nao_avaliou_geral$taxa_pct, nao_avaliou_geral$ic_inf_pct, nao_avaliou_geral$ic_sup_pct)` das visitas da janela. Resultado mais comum entre elas: `r as.character(composicao_d2$resultado[which.max(composicao_d2$n)])`, com `r rotulo_pct(max(composicao_d2$pct_nao))` delas. Por tipo de inspeção (descritiva): `r resumir(nao_avaliou_tipo, v_nao_avaliou, "de não avaliar a cozinha")`
+3. **Out of Business desde 2010:** maior proporção em `r as.character(oob_maior$ano)`, `r fmt_taxa(oob_maior$taxa_pct, oob_maior$ic_inf_pct, oob_maior$ic_sup_pct)`; menor em `r as.character(oob_menor$ano)`, `r fmt_taxa(oob_menor$taxa_pct, oob_menor$ic_inf_pct, oob_menor$ic_sup_pct)`.
+4. **Frequência das visitas de rotina:** mediana de `r rotulo_dias(dias_geral$mediana)` dias desde a rotina anterior. Por risco: `r listar_medianas(dias_risco)`.
+5. **Depois de um Fail:** em até 180 dias, a próxima visita é uma reinspeção em `r fmt_taxa(reinsp_seguinte$taxa_pct, reinsp_seguinte$ic_inf_pct, reinsp_seguinte$ic_sup_pct)` dos Fails; `r rotulo_num(dias_fails$sem_intervalo)` de `r rotulo_num(nrow(fails_seq))` não têm nenhuma visita nesse prazo. Mediana de `r rotulo_dias(dias_fails$mediana)` dias até a visita, de qualquer tipo, entre os que tiveram uma.
+6. **Ligação da D6:** `r rotulo_num(nrow(ligadas))` de `r rotulo_num(sum(funil_d6$n))` reinspeções da janela (`r rotulo_pct(100 * nrow(ligadas) / sum(funil_d6$n))`) estão ligadas a uma origem, com N = `r d6$n_dias` dias.
+7. **Reprovação na reinspeção, pela origem:** `r listar_taxas(reinsp_origem)`. Diferença entre as origens (exploratória): `r resumir(reinsp_origem, v_cramer(conclusivas_ligadas, "reprovou", "origem"))`
+8. **Sensibilidade:** nas reinspeções por origem, a conclusão muda em `r sum(versoes_origem$Conclusão != "mantida")` de `r nrow(versoes_origem)` versões alternativas.
+9. **Pass w/ Conditions mês a mês:** `r listar_taxas(pwc_extremos)`; diferença de `r dif_extremos(pwc_extremos)`. Fail: `r listar_taxas(fail_extremos)`; diferença de `r dif_extremos(fail_extremos)`.
+10. **Resultado anterior e o seguinte:** `r resumir(persistencia, v_pares[v_pares$agrupamento == "Resultado da rotina anterior", ])` Na mesma população, V² do tipo de estabelecimento = `r rotulo_pct(v_pares$v2_pct[v_pares$agrupamento == "Tipo de estabelecimento"], 2)` e do risco = `r rotulo_pct(v_pares$v2_pct[v_pares$agrupamento == "Risco"], 2)`. Nas versões alternativas, a conclusão muda em `r sum(versoes_persist$Conclusão != "mantida")` de `r nrow(versoes_persist)` diferenças.
+
+```{r}
+#| label: fechar-banco
+
+dbDisconnect(con, shutdown = TRUE)
+```
