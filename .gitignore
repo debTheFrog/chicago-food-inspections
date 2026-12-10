@@ -11,3 +11,5 @@ dados/
 # Saídas geradas pelo Quarto
 analises/*.html
 analises/*_files/
+relatorio/*.html
+relatorio/*_files/

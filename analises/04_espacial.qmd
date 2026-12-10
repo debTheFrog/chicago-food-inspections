@@ -1,0 +1,993 @@
+---
+title: "Análise espacial"
+subtitle: "Taxa de reprovação por community area — Food Inspections, City of Chicago"
+lang: pt
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-fold: true
+    code-summary: "Código"
+    fig-width: 8
+    fig-height: 4
+knitr:
+  opts_chunk:
+    message: false   # mensagens de pacotes não entram no documento
+    warning: true    # os avisos da taxa_com_ic() (IC instável) precisam aparecer
+---
+
+Este documento compara a taxa de reprovação das 77 community areas de Chicago, a última comparação pré-especificada da D10. Tudo o que ele calcula, e como os resultados são lidos, foi definido **antes da primeira renderização**: as regras vêm de `notas/decisoes.md` (D1 a D10) e do quadro "Como ler" abaixo. A seção de achados é gerada a partir dos números, sem texto escrito à mão. A seção 7, de interpretação, foi escrita depois da primeira renderização, lendo esses resultados.
+
+A localização segue a D8. Cada inspeção vai para o mapa por ponto-no-polígono, com os limites oficiais das community areas baixados pelo `R/00_baixar.R`. As colunas `dentro_chicago` e `community_area` são criadas aqui, e não no `R/02_limpar.R`, porque só esta análise depende delas. A seção 1 também fecha a verificação 8 da D8: quantas inspeções caem fora do polígono.
+
+::: {.callout-important title="Como ler este documento"}
+- **População:** inspeções de rotina conclusivas, de 01/07/2018 até a data de corte (D1, D2, D9), com coordenadas dentro do polígono de Chicago (D8). As inspeções sem coordenadas ou fora do polígono ficam fora só deste documento.
+- **Desfecho principal:** reprovação, isto é, Fail contra Pass e Pass w/ Conditions (D3). O secundário, não conformidade, fica nos quadros recolhidos.
+- **Taxa bruta de cada área:** intervalo de confiança (IC) de 95% por bootstrap por estabelecimento, com 1.000 réplicas, e só com 100 inspeções ou mais (D10). As diferenças em pontos percentuais (p.p.) são para a área com mais inspeções, a mesma regra de referência das outras análises, fixada antes de ver as taxas.
+- **Taxa suavizada (Bayes empírico, D10):** a taxa bruta de cada área puxada para a taxa da cidade, tanto mais quanto menos inspeções a área tem. Uma área com poucas inspeções pode ter uma taxa bruta extrema só por acaso; a suavizada desconta esse acaso. Ela existe para todas as áreas, inclusive as com menos de 100 inspeções, e é a que vai para os mapas e para a ordem das áreas. A coluna "Peso da área" diz quanto da taxa suavizada vem das inspeções da própria área; o resto vem da taxa da cidade.
+- **Muitas comparações:** com dezenas de áreas, cerca de 5% das diferenças teriam IC sem o zero só por acaso, mesmo que nenhuma área fosse diferente. Por isso o que se lê é o tamanho das diferenças e a taxa suavizada, e não a contagem de ICs que excluem o zero.
+- **Lugar e tipo:** o V² de cada agrupamento é comparado com o V² que o acaso sozinho daria com os mesmos grupos. Quanto mais grupos, maior esse V² do acaso: 77 áreas partem de um patamar mais alto que 12 tipos de estabelecimento.
+- **Sem leitura causal:** a área descreve onde o estabelecimento está, e não por que ele reprova. As áreas também diferem nos tipos de estabelecimento e nos riscos.
+- **Sensibilidade:** a mesma regra da `analises/02_descritiva.qmd`. A conclusão sobre uma área muda quando a classe do IC da sua diferença muda (acima de zero, abaixo de zero ou incluindo o zero).
+:::
+
+```{r}
+#| label: preparacao
+
+library(dplyr)
+library(ggplot2)
+library(sf)
+
+source("../R/funcoes.R")         # taxa_com_ic(), v_cramer()
+source("../R/tema_graficos.R")   # tema, cores, rótulos, scale_fill_mapa()
+theme_set(theme_projeto())
+options(knitr.kable.NA = "")
+
+arq_limpas    <- "../dados/processados/inspecoes_limpas.rds"
+arq_validacao <- "../notas/validacao.csv"
+
+# D8: limites das community areas, o arquivo mais recente do R/00_baixar.R
+arq_limites <- sort(list.files("../dados/brutos",
+                               pattern = "^community_areas_\\d{4}-\\d{2}-\\d{2}\\.csv$",
+                               full.names = TRUE),
+                    decreasing = TRUE)[1]
+if (is.na(arq_limites)) {
+  stop("Limites das community areas não encontrados: rode o R/00_baixar.R ",
+       "com baixar_agora <- \"community_areas\".")
+}
+
+# ---- Trava: só analisa uma base que passou no 05_validar.R ----
+validacao <- readr::read_csv(arq_validacao, show_col_types = FALSE)
+falhas <- sum(startsWith(validacao$status, "FALHOU"))
+if (falhas > 0) {
+  stop("A validação tem ", falhas, " falha(s): corrija e rode R/05_validar.R antes.")
+}
+# A validação tem de ser posterior aos dados que ela validou
+if (file.mtime(arq_validacao) < file.mtime(arq_limpas)) {
+  stop("Os dados mudaram depois da última validação: rode R/05_validar.R de novo.")
+}
+
+inspecoes <- readRDS(arq_limpas)
+
+# D1: data de corte pela mesma regra do 02_limpar.R
+data_corte <- as.Date(format(max(inspecoes$data_inspecao), "%Y-%m-01")) - 1
+
+# Nos mapas a fonte vai em duas linhas: a largura do mapa segue a proporção da cidade
+fonte_mapa <- paste0(legenda_fonte(data_corte),
+                     "\nLimites: Boundaries - Community Areas (igwz-8jzy).")
+```
+
+```{r}
+#| label: funcoes-do-documento
+
+# ---- Iguais às da 02_descritiva.qmd ----
+
+# Referência (regra fixada antes de ver as taxas): o grupo com mais inspeções
+grupo_maior <- function(dados, grupo) {
+  contagem <- table(dados[[grupo]])
+  names(contagem)[which.max(contagem)]
+}
+
+# Taxas dos dois desfechos (D3) e o V de Cramér, com a mesma referência
+comparar <- function(dados, grupo, referencia) {
+  list(
+    principal  = taxa_com_ic(dados, "reprovou", grupo, referencia = referencia),
+    secundario = taxa_com_ic(dados, "nao_conforme", grupo, referencia = referencia),
+    v          = v_cramer(dados, "reprovou", grupo),
+    v_sec      = v_cramer(dados, "nao_conforme", grupo)
+  )
+}
+
+# Formatos: "21,9% (21,2 a 22,6)" e "+3,2 p.p. (2,1 a 4,3)"
+fmt_taxa <- function(taxa, inf, sup) {
+  paste0(rotulo_pct(taxa), " (", rotulo_num(inf, 1), " a ", rotulo_num(sup, 1), ")")
+}
+fmt_dif <- function(dif, inf, sup) {
+  paste0(rotulo_pp(dif), " (", rotulo_pp(inf, sufixo = ""), " a ",
+         rotulo_pp(sup, sufixo = ""), ")")
+}
+
+# Tabela de exibição de uma saída da taxa_com_ic()
+formatar_ic <- function(tab, rotulo, eventos = "Fails", ordenar = FALSE) {
+  if (ordenar) tab <- arrange(tab, desc(taxa_pct))
+  saida <- tibble(
+    grupo   = as.character(tab[[1]]),
+    n       = rotulo_num(tab$n),
+    n_estab = rotulo_num(tab$n_estab),
+    eventos = rotulo_num(tab$eventos),
+    taxa    = ifelse(is.na(tab$taxa_pct), tab$nota,
+                     fmt_taxa(tab$taxa_pct, tab$ic_inf_pct, tab$ic_sup_pct))
+  )
+  nomes <- c(rotulo, "Inspeções", "Estabelecimentos", eventos, "Taxa (IC 95%)")
+  if ("dif_pp" %in% names(tab)) {
+    saida$dif <- case_when(
+      tab$nota %in% "referência" ~ "referência",
+      is.na(tab$dif_pp)          ~ NA_character_,
+      TRUE ~ fmt_dif(tab$dif_pp, tab$dif_ic_inf_pp, tab$dif_ic_sup_pp)
+    )
+    nomes <- c(nomes, "Diferença (IC 95%)")
+  }
+  names(saida) <- nomes
+  saida
+}
+
+mostrar <- function(tabela) {
+  knitr::kable(tabela, align = c("l", rep("r", ncol(tabela) - 1)))
+}
+
+# Classe do IC de uma diferença. Regra fixada antes de ver os resultados:
+# uma conclusão sobre um grupo muda quando esta classe muda.
+classe_ic <- function(inf, sup) {
+  case_when(is.na(inf) ~ "n insuficiente",
+            inf > 0    ~ "acima de zero",
+            sup < 0    ~ "abaixo de zero",
+            TRUE       ~ "inclui o zero")
+}
+
+# Põe lado a lado as diferenças de duas versões da mesma comparação
+comparar_versoes <- function(a, b, nome_a, nome_b) {
+  versao <- function(tab) {
+    tibble(grupo = as.character(tab[[1]]), nota = tab$nota, dif = tab$dif_pp,
+           inf = tab$dif_ic_inf_pp, sup = tab$dif_ic_sup_pp)
+  }
+  saida <- full_join(versao(a), versao(b), by = "grupo", suffix = c("_a", "_b")) %>%
+    filter(!(nota_a %in% "referência")) %>%
+    mutate(classe_a = classe_ic(inf_a, sup_a),
+           classe_b = classe_ic(inf_b, sup_b)) %>%
+    filter(!(classe_a == "n insuficiente" & classe_b == "n insuficiente")) %>%
+    transmute(
+      Grupo = grupo,
+      a = ifelse(classe_a == "n insuficiente", "n insuficiente", fmt_dif(dif_a, inf_a, sup_a)),
+      b = ifelse(classe_b == "n insuficiente", "n insuficiente", fmt_dif(dif_b, inf_b, sup_b)),
+      Conclusão = ifelse(classe_a == classe_b, "mantida",
+                         paste0("muda: ", classe_a, " → ", classe_b))
+    )
+  names(saida)[2:3] <- c(nome_a, nome_b)
+  saida
+}
+
+# Resumo mecânico de uma comparação, para os achados (sem interpretação)
+resumir <- function(tab, v) {
+  ref  <- as.character(tab[[1]][tab$nota %in% "referência"])
+  comp <- tab %>% filter(!is.na(dif_ic_inf_pp))
+  if (nrow(comp) == 0) return(paste0("só a referência (", ref, ") tem n suficiente."))
+  classes <- classe_ic(comp$dif_ic_inf_pp, comp$dif_ic_sup_pp)
+  maior   <- comp[which.max(abs(comp$dif_pp)), ]
+  paste0(
+    sum(!is.na(tab$taxa_pct)), " grupos com taxa; referência: ", ref, ". ",
+    "IC da diferença acima de zero em ", sum(classes == "acima de zero"),
+    ", abaixo de zero em ", sum(classes == "abaixo de zero"),
+    " e incluindo o zero em ", sum(classes == "inclui o zero"), ". ",
+    "Maior diferença em valor absoluto: ", as.character(maior[[1]]), ", ",
+    fmt_dif(maior$dif_pp, maior$dif_ic_inf_pp, maior$dif_ic_sup_pp), ". ",
+    "V de Cramér = ", rotulo_num(v$v, 3), " (o agrupamento explica ",
+    rotulo_pct(v$v2_pct, 2), " da variância da reprovação)."
+  )
+}
+
+# 1ª inspeção de rotina de cada estabelecimento em cada ano (unidade C, D4)
+primeira_do_ano <- function(dados) {
+  dados %>%
+    filter(!is.na(estab_id)) %>%
+    arrange(estab_id, ano_num, data_inspecao, inspection_id) %>%
+    distinct(estab_id, ano_num, .keep_all = TRUE)
+}
+
+# ---- Igual à da 03_operacional.qmd ----
+lista_pt <- function(x, vazio = "nenhum") {     # "a", "a e b", "a, b e c"
+  if (length(x) == 0) return(vazio)
+  if (length(x) == 1) return(x)
+  paste(paste(x[-length(x)], collapse = ", "), "e", x[length(x)])
+}
+
+# ---- Próprias deste documento ----
+
+# Bayes empírico (D10). A taxa suavizada de cada área é a taxa bruta
+# puxada para a taxa da cidade:
+#   taxa suavizada = mu + B * (taxa bruta - mu),   B = tau2 / (tau2 + sigma2 / n)
+#   mu          taxa da cidade (todas as inspeções da população juntas)
+#   sigma2 / n  variância da taxa bruta de uma área com n inspeções: o ruído
+#   tau2        variância das taxas verdadeiras entre as áreas, já sem o ruído
+#   B           peso da área: perto de 1 com muitas inspeções, perto de 0 com poucas
+# tau2 sai pelo método dos momentos de Marshall (1991), o mesmo dos mapas
+# "Empirical Bayes" do GeoDa. A variância das taxas brutas em torno de mu,
+# ponderada por n, é tau2 mais o ruído médio, sigma2 / (n médio por área):
+#   tau2 = s2 - sigma2 / n_medio,   com zero como piso
+# Exemplo: mu = 0,20, sigma2 = 0,16, tau2 = 0,0016 (desvio de 4 p.p.).
+# Área com 1.000 inspeções: B = 0,0016 / (0,0016 + 0,00016) = 0,91.
+# Área com 50: B = 0,0016 / (0,0016 + 0,0032) = 0,33. Taxa bruta de 30%
+# vira 20 + 0,33 * 10 = 23,3%.
+#
+# O ruído não é o binomial puro, mu * (1 - mu) / n: as inspeções do mesmo
+# estabelecimento não são independentes (D10). A correção é o efeito de
+# desenho (deff): a variância do bootstrap por estabelecimento dividida
+# pela binomial. Ele é medido em cada área com IC (n >= 100), com o
+# erro-padrão do bootstrap tirado da largura do IC de 95%,
+# (sup - inf) / (2 * 1,96), e vale a mediana entre as áreas.
+#
+# Argumentos: dados já filtrados, desfecho 0/1, coluna da área e a saída
+# da taxa_com_ic() desses mesmos dados, de onde sai o deff.
+suavizar_eb <- function(dados, desfecho, grupo, tab_ic) {
+  por_area <- tibble(area = dados[[grupo]], y = dados[[desfecho]]) %>%
+    group_by(area) %>%
+    summarise(n = n(), eventos = sum(y), .groups = "drop") %>%
+    mutate(p = eventos / n)
+
+  mu <- sum(por_area$eventos) / sum(por_area$n)
+
+  # Efeito de desenho, só nas áreas com IC; taxa 0% ou 100% não tem
+  # variância binomial e fica fora
+  com_ic <- tab_ic %>%
+    filter(!is.na(taxa_pct), taxa_pct > 0, taxa_pct < 100) %>%
+    mutate(p        = taxa_pct / 100,
+           var_boot = ((ic_sup_pct - ic_inf_pct) / 100 / (2 * qnorm(0.975)))^2,
+           var_bin  = p * (1 - p) / n)
+  if (nrow(com_ic) == 0) {
+    stop("Nenhuma área com IC: o efeito de desenho não pode ser medido.")
+  }
+  deff <- median(com_ic$var_boot / com_ic$var_bin)
+
+  sigma2 <- deff * mu * (1 - mu)                              # variância por inspeção
+  s2     <- sum(por_area$n * (por_area$p - mu)^2) / sum(por_area$n)
+  tau2   <- max(0, s2 - sigma2 / mean(por_area$n))            # zero: só ruído
+
+  tabela <- por_area %>%
+    mutate(peso        = tau2 / (tau2 + sigma2 / n),
+           taxa_eb_pct = 100 * (mu + peso * (p - mu))) %>%
+    select(area, n, peso, taxa_eb_pct)
+  names(tabela)[1] <- grupo
+
+  list(tabela = tabela, mu = mu, tau2 = tau2, deff = deff,
+       areas_deff = nrow(com_ic))
+}
+
+# V² que o acaso sozinho daria (leitura do V de Cramér, D10). Os rótulos
+# do grupo são embaralhados entre os estabelecimentos, que levam todas as
+# suas inspeções junto, e o V² é recalculado 1.000 vezes, com a semente da
+# D10. A média das permutações é o patamar do acaso.
+# Por que permutar estabelecimentos, e não inspeções: com inspeções
+# independentes, o patamar seria (grupos - 1) / n. Ex.: 77 grupos e 50.000
+# inspeções, 76 / 50.000 = 0,15%. Mas inspeções do mesmo estabelecimento se
+# parecem, e grupos sorteados de estabelecimentos já variam mais que isso.
+# A unidade embaralhada é o par estabelecimento x grupo: um estabelecimento
+# com inspeções em duas áreas vira dois pares.
+# O V² de cada permutação segue a v_cramer(): só grupos com n >= 100.
+v2_acaso <- function(dados, desfecho, grupo, n_perm = 1000, semente = 2026,
+                     n_minimo = 100) {
+  estab <- dados$estab_id
+  sem_licenca <- is.na(estab)
+  estab[sem_licenca] <- paste0("sem_licenca_", seq_len(sum(sem_licenca)))
+
+  pares <- tibble(estab = estab, grupo = as.character(dados[[grupo]]),
+                  y = dados[[desfecho]]) %>%
+    group_by(estab, grupo) %>%
+    summarise(n = n(), eventos = sum(y), .groups = "drop")
+
+  v2 <- function(rotulos) {
+    n_g <- rowsum(pares$n, rotulos)[, 1]
+    e_g <- rowsum(pares$eventos, rotulos)[, 1]
+    usa <- n_g >= n_minimo
+    n   <- sum(n_g[usa])
+    p   <- sum(e_g[usa]) / n
+    sum(n_g[usa] / n * (e_g[usa] / n_g[usa] - p)^2) / (p * (1 - p))
+  }
+
+  observado    <- v2(pares$grupo)
+  permutacoes  <- withr::with_seed(semente, replicate(n_perm, v2(sample(pares$grupo))))
+
+  tibble(v2_pct       = 100 * observado,
+         v2_acaso_pct = 100 * mean(permutacoes),
+         v2_alem_pct  = 100 * (observado - mean(permutacoes)))
+}
+
+# Tabela das áreas: taxa bruta com IC (D10), taxa suavizada e peso da área,
+# em ordem decrescente de taxa suavizada
+tabela_areas <- function(tab_ic, suave, eventos = "Fails") {
+  tab <- tab_ic %>%
+    left_join(select(suave$tabela, community_area, peso, taxa_eb_pct),
+              by = "community_area") %>%
+    arrange(desc(taxa_eb_pct))
+  formatar_ic(tab, "Community area", eventos = eventos) %>%
+    rename(`Taxa bruta (IC 95%)` = `Taxa (IC 95%)`) %>%
+    mutate(`Taxa suavizada` = rotulo_pct(tab$taxa_eb_pct),
+           `Peso da área`   = rotulo_pct(100 * tab$peso, 0))
+}
+
+# Contagem com a porcentagem do total: "123 (0,04%)"
+n_pct <- function(n, total) {
+  paste0(rotulo_num(n), " (", rotulo_pct(100 * n / total, 2), ")")
+}
+```
+
+# 1. Limites e localização (D8)
+
+## 1.1 Os limites das community areas
+
+```{r}
+#| label: limites
+
+limites <- readr::read_csv(arq_limites, show_col_types = FALSE)
+stopifnot("colunas dos limites mudaram" =
+            all(c("the_geom", "AREA_NUMBE", "COMMUNITY") %in% names(limites)))
+
+# Nomes em caixa normal; a caixa normal estraga dois nomes, restaurados aqui
+nome_area <- function(x) {
+  x <- stringr::str_to_title(x)
+  x <- sub("^Mckinley", "McKinley", x)
+  sub("^Ohare$", "O'Hare", x)
+}
+
+areas <- st_sf(
+  numero         = as.integer(limites$AREA_NUMBE),
+  community_area = nome_area(limites$COMMUNITY),
+  geometry       = st_as_sfc(limites$the_geom, crs = 4326)   # texto WKT, longitude/latitude
+) %>%
+  st_transform(3435) %>%                                     # D8: Illinois East, em pés
+  arrange(numero)
+
+stopifnot(
+  "não são as 77 community areas" = setequal(areas$numero, 1:77),
+  "nome de área repetido"         = !anyDuplicated(areas$community_area),
+  "geometria inválida"            = all(st_is_valid(areas))
+)
+
+cidade   <- st_union(areas)   # contorno da cidade inteira
+area_km2 <- as.numeric(units::set_units(st_area(areas), "km^2"))
+```
+
+Os limites vêm de `r basename(arq_limites)`: `r nrow(areas)` community areas, todas com geometria válida, somando `r rotulo_num(sum(area_km2), 1)` km². A menor tem `r rotulo_num(min(area_km2), 1)` km² e a maior, `r rotulo_num(max(area_km2), 1)` km². O cálculo é feito na projeção EPSG:3435, em pés, como manda a D8: nela, "dentro" e "fora" são geometria plana, sem a curvatura da Terra.
+
+## 1.2 Ponto-no-polígono
+
+Cada inspeção com latitude e longitude recebe `dentro_chicago` (o ponto está em alguma área) e `community_area` (qual). Sem coordenadas, `dentro_chicago` fica `NA`. Um ponto exatamente na divisa entre duas áreas cai nas duas e fica com a de menor número, uma regra fixa que não olha os resultados.
+
+```{r}
+#| label: ponto-no-poligono
+
+# Cada coordenada distinta é testada uma vez só: as inspeções do mesmo
+# endereço repetem a mesma coordenada
+coordenadas <- inspecoes %>%
+  filter(!is.na(latitude), !is.na(longitude)) %>%
+  distinct(longitude, latitude)
+
+pontos <- st_as_sf(coordenadas, coords = c("longitude", "latitude"), crs = 4326) %>%
+  st_transform(3435)
+
+# Para cada ponto, as áreas que o contêm. st_intersects conta a divisa como
+# dentro; como as áreas estão em ordem de número, min() dá a de menor número
+contem   <- st_intersects(pontos, areas)
+primeira <- vapply(contem, function(i) if (length(i) == 0) NA_integer_ else min(i),
+                   integer(1))
+
+coordenadas <- coordenadas %>%
+  mutate(dentro_chicago = lengths(contem) > 0,
+         na_divisa      = lengths(contem) > 1,
+         community_area = areas$community_area[primeira])
+
+n_antes   <- nrow(inspecoes)
+inspecoes <- inspecoes %>% left_join(coordenadas, by = c("longitude", "latitude"))
+
+# D8: dentro_chicago é NA só sem coordenadas; community_area só existe dentro
+sem_coordenadas <- is.na(inspecoes$latitude) | is.na(inspecoes$longitude)
+stopifnot(
+  "o join das coordenadas mudou o número de linhas" = nrow(inspecoes) == n_antes,
+  "dentro_chicago NA fora do caso sem coordenadas"  =
+    identical(is.na(inspecoes$dentro_chicago), sem_coordenadas),
+  "community_area incoerente com dentro_chicago"    =
+    identical(!is.na(inspecoes$community_area), inspecoes$dentro_chicago %in% TRUE)
+)
+```
+
+## 1.3 Verificação 8: inspeções fora do polígono
+
+A D8 adiou esta contagem para a análise espacial. Ela mede o efeito da regra; não a altera.
+
+```{r}
+#| label: verificacao-8
+
+bases <- list(
+  "Base limpa"                       = inspecoes,
+  "Janela (D1)"                      = filter(inspecoes, dentro_janela),
+  "Rotina conclusiva na janela (D9)" = filter(inspecoes, dentro_janela, avaliou_condicoes,
+                                              tipo_inspecao == "Rotina")
+)
+
+verificacao_8 <- bind_rows(lapply(bases, function(d) {
+  tibble(total    = nrow(d),
+         sem      = sum(is.na(d$dentro_chicago)),
+         fora     = sum(d$dentro_chicago %in% FALSE),
+         dentro   = sum(d$dentro_chicago %in% TRUE),
+         divisa   = sum(d$na_divisa %in% TRUE))
+}), .id = "base")
+
+verificacao_8 %>%
+  transmute(Base = base,
+            Inspeções = rotulo_num(total),
+            `Sem coordenadas` = n_pct(sem, total),
+            `Fora do polígono` = n_pct(fora, total),
+            `Dentro do polígono` = n_pct(dentro, total),
+            `Na divisa de duas áreas` = rotulo_num(divisa)) %>%
+  mostrar()
+
+# Distância de cada coordenada de fora até o limite da cidade
+pontos_fora <- pontos[coordenadas$dentro_chicago %in% FALSE, ]
+fora_m <- if (nrow(pontos_fora) > 0) {
+  as.numeric(units::set_units(st_distance(pontos_fora, cidade), "m"))
+} else {
+  numeric(0)
+}
+
+base_v8 <- verificacao_8 %>% filter(base == "Base limpa")
+frase_distancia <- if (length(fora_m) == 0) {
+  "Nenhuma coordenada ficou fora do polígono."
+} else {
+  paste0("Elas estão em ", rotulo_num(length(fora_m)), " coordenadas distintas. ",
+         "A distância mediana dessas coordenadas até o limite da cidade é de ",
+         rotulo_num(median(fora_m), 1), " m; o percentil 90, ",
+         rotulo_num(quantile(fora_m, 0.9, names = FALSE), 1), " m; a maior, ",
+         rotulo_num(max(fora_m), 1), " m.")
+}
+```
+
+Na base limpa, `r rotulo_num(base_v8$fora)` inspeções têm coordenadas fora do polígono de Chicago. `r frase_distancia` Outras `r rotulo_num(base_v8$sem)` não têm coordenadas. Na população da taxa principal (última linha), as que ficam fora do mapa somam `r rotulo_num(verificacao_8$sem[3] + verificacao_8$fora[3])`.
+
+A D8 rejeitou o filtro pelo campo `city` porque ele reflete o endereço digitado, e não a jurisdição. A tabela abaixo cruza o campo com o polígono na base limpa.
+
+```{r}
+#| label: campo-city
+
+local <- factor(case_when(is.na(inspecoes$dentro_chicago) ~ "Sem coordenadas",
+                          inspecoes$dentro_chicago        ~ "Dentro do polígono",
+                          TRUE                            ~ "Fora do polígono"),
+                levels = c("Dentro do polígono", "Fora do polígono", "Sem coordenadas"))
+campo <- factor(ifelse(inspecoes$city %in% "CHICAGO", "Exatamente \"CHICAGO\"",
+                       "Outra grafia, outra cidade ou vazio"),
+                levels = c("Exatamente \"CHICAGO\"", "Outra grafia, outra cidade ou vazio"))
+
+as.data.frame.matrix(table(campo, local)) %>%
+  tibble::rownames_to_column("Campo city") %>%
+  mutate(across(-`Campo city`, rotulo_num)) %>%
+  mostrar()
+```
+
+```{r}
+#| label: mapa-fora
+#| fig-height: 6
+
+if (nrow(pontos_fora) > 0) {
+  ggplot() +
+    geom_sf(data = cidade, fill = cor_contexto, colour = NA) +
+    geom_sf(data = pontos_fora, colour = cor_destaque, size = 1.2) +
+    coord_sf(datum = NA) +
+    labs(title = "Coordenadas fora do polígono de Chicago",
+         subtitle = "Cada ponto é uma coordenada distinta; em cinza, a cidade",
+         caption = fonte_mapa)
+}
+```
+
+# 2. População
+
+```{r}
+#| label: populacao
+
+rotina <- inspecoes %>%
+  filter(dentro_janela, avaliou_condicoes, tipo_inspecao == "Rotina")   # D1, D2, D9
+
+rotina_geo <- rotina %>%
+  filter(dentro_chicago %in% TRUE) %>%                                  # D8
+  mutate(ano_num = as.integer(format(data_inspecao, "%Y")),
+         risco   = factor(risco, levels = c("Alto", "Médio", "Baixo", "Desconhecido")))
+stopifnot("risco fora das categorias da D5" = !anyNA(rotina_geo$risco))
+
+tibble(
+  Etapa = c("Inspeções de rotina conclusivas na janela (D1, D2, D9)",
+            "Com coordenadas",
+            "Dentro do polígono de Chicago: população deste documento (D8)"),
+  n = c(nrow(rotina), sum(!is.na(rotina$dentro_chicago)), nrow(rotina_geo))
+) %>%
+  mutate(`% da etapa anterior` = rotulo_pct(100 * n / lag(n)),
+         Inspeções = rotulo_num(n)) %>%
+  select(Etapa, Inspeções, `% da etapa anterior`) %>%
+  mostrar()
+
+geral <- list(rotina = taxa_com_ic(rotina, "reprovou"),
+              geo    = taxa_com_ic(rotina_geo, "reprovou"))
+
+bind_rows(
+  formatar_ic(geral$rotina, "População", eventos = "Fails") %>%
+    mutate(População = "Rotina conclusiva na janela (D9)"),
+  formatar_ic(geral$geo, "População", eventos = "Fails") %>%
+    mutate(População = "Rotina dentro do polígono (D8)")
+) %>%
+  mostrar()
+
+n_areas_geo <- n_distinct(rotina_geo$community_area)
+```
+
+A população deste documento tem `r rotulo_num(nrow(rotina_geo))` inspeções de rotina, em `r n_areas_geo` das `r nrow(areas)` community areas. A segunda tabela mostra o efeito da D8 sobre a taxa principal: a de reprovação é `r fmt_taxa(geral$geo$taxa_pct, geral$geo$ic_inf_pct, geral$geo$ic_sup_pct)` dentro do polígono, contra `r fmt_taxa(geral$rotina$taxa_pct, geral$rotina$ic_inf_pct, geral$rotina$ic_sup_pct)` em toda a rotina.
+
+# 3. Taxa de reprovação por community area
+
+```{r}
+#| label: areas-calculo
+
+ref_area  <- grupo_maior(rotina_geo, "community_area")
+comp_area <- comparar(rotina_geo, "community_area", ref_area)
+eb        <- suavizar_eb(rotina_geo, "reprovou", "community_area", comp_area$principal)
+eb_sec    <- suavizar_eb(rotina_geo, "nao_conforme", "community_area", comp_area$secundario)
+
+n_com_taxa <- sum(!is.na(comp_area$principal$taxa_pct))
+
+# Texto sobre a suavização; tau2 = 0 quer dizer que tudo é ruído
+frase_tau <- if (eb$tau2 > 0) {
+  paste0("Descontado o ruído, as taxas verdadeiras das áreas variam em torno da ",
+         "taxa da cidade com desvio-padrão de ", rotulo_num(100 * sqrt(eb$tau2), 1),
+         " p.p.")
+} else {
+  paste0("A variação entre as taxas brutas não passa do que o ruído explica: ",
+         "todas as taxas suavizadas ficam iguais à da cidade.")
+}
+```
+
+A referência das diferenças é `r ref_area`, a área com mais inspeções. `r n_com_taxa` das `r n_areas_geo` áreas com inspeções têm 100 ou mais e, portanto, taxa bruta (D10). V de Cramér = `r rotulo_num(comp_area$v$v, 3)`: a área explica `r rotulo_pct(comp_area$v$v2_pct, 2)` da variância da reprovação, antes de descontar o acaso (seção 4).
+
+## 3.1 A suavização
+
+A taxa da cidade, para onde as taxas das áreas são puxadas, é `r rotulo_pct(100 * eb$mu)`. `r frase_tau` O efeito de desenho, medido em `r eb$areas_deff` áreas, é `r rotulo_num(eb$deff, 2)`: o bootstrap por estabelecimento dá, na mediana das áreas, uma variância `r rotulo_num(eb$deff, 2)` vezes a binomial. O peso das inspeções da própria área vai de `r rotulo_pct(100 * min(eb$tabela$peso), 0)` a `r rotulo_pct(100 * max(eb$tabela$peso), 0)`, com mediana de `r rotulo_pct(100 * median(eb$tabela$peso), 0)`.
+
+```{r}
+#| label: areas-grafico
+#| fig-height: 12
+
+grafico_areas <- comp_area$principal %>%
+  left_join(select(eb$tabela, community_area, taxa_eb_pct), by = "community_area") %>%
+  mutate(rotulo = ifelse(is.na(taxa_pct), paste0(community_area, " (n insuficiente)"),
+                         community_area),
+         rotulo = reorder(rotulo, taxa_eb_pct))
+
+ggplot(grafico_areas, aes(y = rotulo)) +
+  geom_vline(xintercept = 100 * eb$mu, linetype = "dashed",
+             colour = cor_referencia, linewidth = 0.4) +
+  geom_linerange(aes(xmin = ic_inf_pct, xmax = ic_sup_pct),
+                 colour = "grey70", linewidth = 0.6, na.rm = TRUE) +
+  geom_point(aes(x = taxa_pct, shape = "Bruta, com IC de 95%"),
+             colour = cor_referencia, size = 1.8, na.rm = TRUE) +
+  geom_point(aes(x = taxa_eb_pct, shape = "Suavizada"), colour = cor_destaque, size = 2) +
+  scale_shape_manual(values = c("Bruta, com IC de 95%" = 1, "Suavizada" = 16), name = NULL) +
+  guides(shape = guide_legend(override.aes = list(colour = c(cor_referencia, cor_destaque)))) +
+  scale_x_continuous(labels = function(x) rotulo_pct(x, casas = NULL)) +
+  labs(x = "Taxa de reprovação", y = NULL,
+       title = "Taxa de reprovação de cada community area",
+       subtitle = "Em ordem de taxa suavizada. Linha tracejada: taxa da cidade",
+       caption = legenda_fonte(data_corte))
+```
+
+::: {.callout-note collapse="true" title="Tabela das áreas: reprovação"}
+```{r}
+#| label: areas-tabela
+
+tabela_areas(comp_area$principal, eb) %>%
+  mostrar()
+```
+:::
+
+::: {.callout-note collapse="true" title="Desfecho secundário: não conformidade (Fail ou PwC)"}
+```{r}
+#| label: areas-secundario
+
+tabela_areas(comp_area$secundario, eb_sec, eventos = "Fail ou PwC") %>%
+  mostrar()
+```
+
+V de Cramér = `r rotulo_num(comp_area$v_sec$v, 3)`. Taxa da cidade: `r rotulo_pct(100 * eb_sec$mu)`; efeito de desenho: `r rotulo_num(eb_sec$deff, 2)`.
+:::
+
+## 3.2 Mapas
+
+Os dois mapas usam a mesma escala de cores, para que a mesma cor queira dizer a mesma taxa.
+
+```{r}
+#| label: mapas
+#| fig-height: 7
+
+mapa <- rbind(
+  areas %>%
+    left_join(select(eb$tabela, community_area, taxa_eb_pct), by = "community_area") %>%
+    transmute(versao = "Taxa suavizada (Bayes empírico)", taxa = taxa_eb_pct),
+  areas %>%
+    left_join(select(comp_area$principal, community_area, taxa_pct), by = "community_area") %>%
+    transmute(versao = "Taxa bruta (100 inspeções ou mais)", taxa = taxa_pct)
+) %>%
+  mutate(versao = factor(versao, levels = unique(versao)))
+
+ggplot(mapa) +
+  geom_sf(aes(fill = taxa), colour = "white", linewidth = 0.15) +
+  facet_wrap(~ versao) +
+  scale_fill_mapa(name = "Taxa de reprovação", na.value = cor_contexto) +
+  coord_sf(datum = NA) +
+  theme(legend.key.width = unit(2.5, "cm")) +
+  labs(title = "Taxa de reprovação por community area",
+       subtitle = "Inspeções de rotina conclusivas. Em cinza: área sem taxa",
+       caption = fonte_mapa)
+```
+
+# 4. O lugar e o tipo
+
+A `analises/02_descritiva.qmd` deixou em aberto se o lugar explica mais que o tipo. A tabela compara o V² de três agrupamentos, todos na população deste documento; por isso os do tipo e do risco podem diferir um pouco dos da 02. O "V² do acaso" é a média de 1.000 permutações em que as áreas, os tipos ou os riscos são embaralhados entre os estabelecimentos. A última coluna é a diferença entre os dois, em pontos percentuais: perto de zero, o agrupamento não explica mais do que grupos sorteados explicariam.
+
+```{r}
+#| label: lugar-e-tipo
+
+acaso <- bind_rows(
+  `Tipo de estabelecimento` = v2_acaso(rotina_geo, "reprovou", "grupo_estabelecimento"),
+  Risco                     = v2_acaso(rotina_geo, "reprovou", "risco"),
+  `Community area`          = v2_acaso(rotina_geo, "reprovou", "community_area"),
+  .id = "agrupamento"
+)
+
+# Conferência: o V² observado é o mesmo da v_cramer()
+v_direto <- c(v_cramer(rotina_geo, "reprovou", "grupo_estabelecimento")$v2_pct,
+              v_cramer(rotina_geo, "reprovou", "risco")$v2_pct,
+              comp_area$v$v2_pct)
+stopifnot("V² da permutação difere do da v_cramer()" =
+            isTRUE(all.equal(acaso$v2_pct, v_direto)))
+
+grupos_com_taxa <- c(v_cramer(rotina_geo, "reprovou", "grupo_estabelecimento")$grupos,
+                     v_cramer(rotina_geo, "reprovou", "risco")$grupos,
+                     comp_area$v$grupos)
+
+acaso %>%
+  transmute(Agrupamento = agrupamento,
+            `Grupos com taxa` = grupos_com_taxa,
+            `V² observado` = rotulo_pct(v2_pct, 2),
+            `V² do acaso` = rotulo_pct(v2_acaso_pct, 2),
+            `V² além do acaso` = rotulo_pp(v2_alem_pct, 2)) %>%
+  mostrar()
+
+alem <- setNames(acaso$v2_alem_pct, acaso$agrupamento)
+```
+
+# 5. Sensibilidade
+
+As comparações por área refeitas em quatro versões, como na 02: sem a pandemia (D1); com a 1ª inspeção de rotina de cada estabelecimento em cada ano, a unidade C (D4); e a unidade C sem as licenças multiendereço e sem as possíveis duplicatas (D4). A referência é sempre `r ref_area`. A última coluna compara a ordem das taxas suavizadas com a da versão de base: a correlação de postos (Spearman) vale 1 quando a ordem das áreas é a mesma.
+
+```{r}
+#| label: sensibilidade
+
+rotina_geo_sp <- rotina_geo %>%
+  filter(data_inspecao < inicio_pandemia | data_inspecao > fim_pandemia)
+unidade_c   <- primeira_do_ano(rotina_geo)
+c_sem_multi <- primeira_do_ano(filter(rotina_geo, !licenca_multi_endereco))
+c_sem_dup   <- primeira_do_ano(filter(rotina_geo, !possivel_duplicata))
+
+versao_de <- function(dados) {
+  tab <- taxa_com_ic(dados, "reprovou", "community_area", referencia = ref_area)
+  list(dados = dados, tab = tab,
+       eb = suavizar_eb(dados, "reprovou", "community_area", tab))
+}
+
+principal <- list(dados = rotina_geo, tab = comp_area$principal, eb = eb)
+versoes <- list(
+  `Sem 03/2020 a 06/2021`                      = versao_de(rotina_geo_sp),
+  `1ª rotina do ano`                           = versao_de(unidade_c),
+  `1ª rotina do ano, sem multiendereço`        = versao_de(c_sem_multi),
+  `1ª rotina do ano, sem possíveis duplicatas` = versao_de(c_sem_dup)
+)
+bases_versoes <- list(principal, principal, versoes[[2]], versoes[[2]])
+nomes_bases   <- c("Por inspeção", "Por inspeção", "1ª rotina do ano", "1ª rotina do ano")
+
+# Correlação de postos das taxas suavizadas, nas áreas presentes nas duas versões
+postos <- function(a, b) {
+  x <- inner_join(a$eb$tabela, b$eb$tabela, by = "community_area")
+  cor(x$taxa_eb_pct.x, x$taxa_eb_pct.y, method = "spearman")
+}
+
+comparacoes <- lapply(seq_along(versoes), function(i) {
+  comparar_versoes(bases_versoes[[i]]$tab, versoes[[i]]$tab, "base", "versao")
+})
+
+resumo_sens <- tibble(
+  Versão          = names(versoes),
+  `Comparada com` = nomes_bases,
+  Inspeções       = sapply(versoes, function(v) nrow(v$dados)),
+  `Áreas com taxa bruta` = sapply(versoes, function(v) sum(!is.na(v$tab$taxa_pct))),
+  muda            = sapply(comparacoes, function(x) sum(x$Conclusão != "mantida")),
+  total           = sapply(comparacoes, nrow),
+  spearman        = mapply(postos, bases_versoes, versoes)
+)
+
+resumo_sens %>%
+  transmute(Versão, `Comparada com`, Inspeções = rotulo_num(Inspeções),
+            `Áreas com taxa bruta`,
+            `Diferenças cuja conclusão muda` = paste(muda, "de", total),
+            `Correlação de postos` = rotulo_num(spearman, 2)) %>%
+  mostrar()
+```
+
+::: {.callout-note collapse="true" title="Áreas cuja conclusão muda"}
+```{r}
+#| label: sensibilidade-detalhe
+#| output: asis
+
+mudancas <- bind_rows(lapply(seq_along(versoes), function(i) {
+  comparacoes[[i]] %>%
+    filter(Conclusão != "mantida") %>%
+    mutate(Versão = names(versoes)[i], .before = 1)
+}))
+
+if (nrow(mudancas) == 0) {
+  cat("Nenhuma conclusão muda.")
+} else {
+  mudancas %>%
+    rename(Área = Grupo, `Na versão de base` = base, `Na versão` = versao) %>%
+    mostrar()
+}
+```
+:::
+
+# 6. Achados
+
+Esta lista é gerada a partir dos números, sem texto escrito à mão, para que nenhuma frase tenha sido escolhida depois de ver os resultados.
+
+```{r}
+#| label: achados-preparo
+
+maiores   <- eb$tabela %>% arrange(desc(taxa_eb_pct)) %>% head(5)
+menores   <- eb$tabela %>% arrange(taxa_eb_pct) %>% head(5)
+lista_eb  <- function(t) lista_pt(paste0(t$community_area, " (", rotulo_pct(t$taxa_eb_pct), ")"))
+rotina_v8 <- verificacao_8 %>% filter(base == "Rotina conclusiva na janela (D9)")
+```
+
+1. **Verificação 8 (D8):** na base limpa, `r n_pct(base_v8$fora, base_v8$total)` das inspeções têm coordenadas fora do polígono de Chicago e `r n_pct(base_v8$sem, base_v8$total)` não têm coordenadas; `r rotulo_num(base_v8$divisa)` caíram na divisa entre duas áreas. Na rotina conclusiva da janela, são `r rotulo_num(rotina_v8$fora)` fora e `r rotulo_num(rotina_v8$sem)` sem coordenadas.
+2. **População:** `r rotulo_num(nrow(rotina_geo))` inspeções de rotina dentro de Chicago, em `r n_areas_geo` áreas. Taxa de reprovação de `r fmt_taxa(geral$geo$taxa_pct, geral$geo$ic_inf_pct, geral$geo$ic_sup_pct)`.
+3. **Taxas brutas por área:** `r resumir(comp_area$principal, comp_area$v)`
+4. **Taxas suavizadas:** de `r rotulo_pct(min(eb$tabela$taxa_eb_pct))` a `r rotulo_pct(max(eb$tabela$taxa_eb_pct))`. Desvio-padrão entre as áreas, sem o ruído: `r rotulo_num(100 * sqrt(eb$tau2), 1)` p.p. Efeito de desenho: `r rotulo_num(eb$deff, 2)`. Peso mediano da própria área: `r rotulo_pct(100 * median(eb$tabela$peso), 0)`.
+5. **Maiores taxas suavizadas:** `r lista_eb(maiores)`. **Menores:** `r lista_eb(menores)`.
+6. **Lugar e tipo:** V² além do acaso de `r rotulo_pp(alem[["Community area"]], 2)` para a community area, `r rotulo_pp(alem[["Tipo de estabelecimento"]], 2)` para o tipo de estabelecimento e `r rotulo_pp(alem[["Risco"]], 2)` para o risco.
+7. **Sensibilidade:** a conclusão muda em `r resumo_sens$muda[1]` de `r resumo_sens$total[1]` diferenças sem a pandemia, em `r resumo_sens$muda[2]` de `r resumo_sens$total[2]` na unidade C, em `r resumo_sens$muda[3]` de `r resumo_sens$total[3]` sem as licenças multiendereço e em `r resumo_sens$muda[4]` de `r resumo_sens$total[4]` sem as possíveis duplicatas. Correlação de postos das taxas suavizadas: de `r rotulo_num(min(resumo_sens$spearman), 2)` a `r rotulo_num(max(resumo_sens$spearman), 2)`.
+
+# 7. Interpretação
+
+Esta seção foi escrita depois da primeira renderização, lendo os resultados acima; ao contrário dos achados, ela tem texto escrito à mão. Os números continuam vindo do código e se atualizam com os dados, mas as frases são a leitura de uma versão dos dados. Se a data de corte mudar, um aviso aparece logo abaixo até que a seção seja relida.
+
+Algumas contas desta seção não estão nas seções anteriores: as coordenadas fora do polígono, uma a uma (7.1), a parte da variação entre as áreas que a mistura de tipos e riscos explicaria (7.3), os aeroportos (7.4), a fração de Fail entre as inspeções com problema (7.5) e a taxa da referência durante a pandemia (7.6). Elas foram feitas depois de ver os resultados, para ler os números acima: descrevem, e não testam nada. As das seções 7.3 a 7.5 não estão na lista de comparações pré-especificadas da D10 e vêm rotuladas como exploratórias.
+
+```{r}
+#| label: interpretacao-versao
+#| output: asis
+
+# Data de corte dos dados lidos quando esta seção foi escrita. Com dados
+# novos, releia a seção e atualize esta data para tirar o aviso.
+corte_interpretacao <- as.Date("2026-10-31")
+
+if (data_corte != corte_interpretacao) {
+  cat("\n::: {.callout-warning title=\"Interpretação escrita para outra versão dos dados\"}\n",
+      "Esta seção foi escrita com os dados até ", format(corte_interpretacao, "%d/%m/%Y"),
+      ", e o documento agora usa dados até ", format(data_corte, "%d/%m/%Y"),
+      ". Os números foram atualizados, mas as frases podem não valer mais.\n:::\n\n",
+      sep = "")
+}
+```
+
+```{r}
+#| label: interpretacao-auxiliares
+
+# ---- Auxiliares do texto desta seção ----
+taxa_eb_de <- function(a) eb$tabela$taxa_eb_pct[eb$tabela$community_area == a]
+com_taxa <- function(a) {                       # "Loop (19,5%) e Near North Side (19,9%)"
+  stopifnot("área digitada no texto não existe" = all(a %in% eb$tabela$community_area))
+  lista_pt(paste0(a, " (", rotulo_pct(sapply(a, taxa_eb_de)), ")"))
+}
+bruta_de <- function(a) comp_area$principal$taxa_pct[comp_area$principal$community_area == a]
+pct_num  <- function(x, casas = 1) rotulo_num(x, casas)   # número sem o "%", para "70% (...)"
+```
+
+## 7.1 Fora do mapa: quase só o Navy Pier
+
+```{r}
+#| label: interpretacao-fora
+
+# Uma linha por coordenada de fora: a ordem de pontos_fora é a das linhas
+# de coordenadas com dentro_chicago = FALSE
+fora_tab <- coordenadas %>%
+  filter(dentro_chicago %in% FALSE) %>%
+  mutate(dist_m = fora_m) %>%
+  left_join(
+    inspecoes %>%
+      filter(dentro_chicago %in% FALSE) %>%
+      group_by(longitude, latitude) %>%
+      summarise(inspecoes = n(),
+                licencas  = n_distinct(estab_id, na.rm = TRUE),
+                endereco  = first(address),
+                campo     = first(city),
+                rotina    = sum(dentro_janela & avaliou_condicoes & tipo_inspecao == "Rotina",
+                                na.rm = TRUE),
+                .groups = "drop"),
+    by = c("longitude", "latitude")) %>%
+  arrange(desc(inspecoes))
+
+fora_tab %>%
+  transmute(Endereço = endereco, `Campo city` = campo, Inspeções = rotulo_num(inspecoes),
+            `Rotinas da população` = rotulo_num(rotina), Licenças = licencas,
+            `Distância do limite (m)` = rotulo_num(dist_m, 1)) %>%
+  mostrar()
+
+# Navy Pier: os endereços da E Grand Ave que ficam na ponta do píer
+no_pier  <- grepl("E GRAND AVE", toupper(fora_tab$endereco))
+pier     <- fora_tab[no_pier, ]
+outras   <- fora_tab[!no_pier, ]
+pier_lic <- inspecoes %>%
+  semi_join(pier, by = c("longitude", "latitude")) %>%
+  summarise(lic = n_distinct(estab_id, na.rm = TRUE), chicago = sum(city %in% "CHICAGO"))
+outras_cidades <- stringr::str_to_title(setdiff(toupper(outras$campo), "CHICAGO"))
+
+dentro_outro_campo <- sum(campo == levels(campo)[2] & local == "Dentro do polígono")
+```
+
+Das `r rotulo_num(base_v8$fora)` inspeções fora do polígono, `r rotulo_num(sum(pier$inspecoes))` estão nas `r nrow(pier)` coordenadas do Navy Pier (`r lista_pt(stringr::str_to_title(pier$endereco))`), de `r pier_lic$lic` licenças, entre `r rotulo_num(min(pier$dist_m), 1)` e `r rotulo_num(max(pier$dist_m), 1)` m além do limite. O píer é de Chicago, e `r rotulo_num(pier_lic$chicago)` dessas inspeções têm "CHICAGO" no campo `city`: é o polígono oficial que deixa a ponta do píer de fora. As outras `r rotulo_num(sum(outras$inspecoes))` estão a até `r rotulo_num(max(outras$dist_m), 1)` m do limite, e `r rotulo_num(sum(outras$inspecoes[!toupper(outras$campo) %in% "CHICAGO"]))` delas têm outra cidade no campo (`r lista_pt(outras_cidades)`).
+
+Na população da taxa, o Navy Pier perde `r rotulo_num(sum(pier$rotina))` inspeções de rotina. A taxa de reprovação dentro do polígono é `r fmt_taxa(geral$geo$taxa_pct, geral$geo$ic_inf_pct, geral$geo$ic_sup_pct)`, e a de toda a rotina, `r fmt_taxa(geral$rotina$taxa_pct, geral$rotina$ic_inf_pct, geral$rotina$ic_sup_pct)`. A regra da D8 não muda: o efeito na taxa é desprezível, mas o Navy Pier fica fora do `r ref_area`, e isso entra como limitação.
+
+O cruzamento com o campo `city` confirma a justificativa da D8: `r rotulo_num(dentro_outro_campo)` inspeções com outra grafia, outra cidade ou campo vazio estão dentro do polígono, e um filtro pelo campo as descartaria.
+
+## 7.2 Onde a reprovação é maior
+
+```{r}
+#| label: interpretacao-mapa
+
+# Classes das diferenças para a referência, para o aviso sobre a referência
+dif_ref  <- comp_area$principal %>% filter(!is.na(dif_ic_inf_pp))
+classes_ref <- classe_ic(dif_ref$dif_ic_inf_pp, dif_ref$dif_ic_sup_pp)
+mu_pct   <- 100 * eb$mu
+tau_pp   <- 100 * sqrt(eb$tau2)
+```
+
+Descontado o ruído, as áreas variam em torno da taxa da cidade, `r rotulo_pct(mu_pct)`, com desvio-padrão de `r rotulo_num(tau_pp, 1)` p.p.: uma área um desvio-padrão acima fica perto de `r rotulo_pct(mu_pct + tau_pp)`, e uma um desvio abaixo, perto de `r rotulo_pct(mu_pct - tau_pp)`. As taxas suavizadas vão de `r com_taxa(menores$community_area[1])` a `r com_taxa(maiores$community_area[1])`.
+
+O mapa tem dois blocos acima da média. No sul: `r com_taxa(c("Auburn Gresham", "Englewood", "South Chicago", "East Side", "Chatham", "Greater Grand Crossing"))`. No noroeste: `r com_taxa(c("Albany Park", "Belmont Cragin", "Hermosa", "Humboldt Park"))`. Abaixo da média ficam os dois aeroportos, `r com_taxa(c("O'Hare", "Garfield Ridge"))` (seção 7.4); o extremo sudoeste, `r com_taxa(c("Clearing", "Ashburn", "Mount Greenwood"))`; e `r com_taxa("Hyde Park")`. O centro, `r com_taxa(c("Loop", ref_area))`, fica um pouco abaixo da cidade.
+
+Um cuidado com a tabela da seção 3: o IC da diferença fica acima de zero em `r sum(classes_ref == "acima de zero")` áreas e abaixo em só `r sum(classes_ref == "abaixo de zero")`. Isso não quer dizer que quase toda a cidade é pior, e sim que a referência, `r ref_area` (`r rotulo_pct(bruta_de(ref_area))`), está abaixo da taxa da cidade. A comparação que importa é a do mapa suavizado, contra a cidade.
+
+O desenho sul e noroeste lembra a geografia social de Chicago, mas este documento não mede renda nem a composição da população. A área descreve onde o estabelecimento está, e não por que ele reprova.
+
+## 7.3 O lugar pesa mais que o tipo, mas explica pouco
+
+```{r}
+#| label: interpretacao-composicao
+
+# V² da área calculado sobre um valor por inspeção, nas mesmas áreas da
+# v_cramer() (n >= 100). Com o próprio Fail, é o V² da área; com a taxa do
+# tipo de cada inspeção, é a parte que a mistura de tipos explicaria.
+areas_com_taxa <- comp_area$principal$community_area[!is.na(comp_area$principal$taxa_pct)]
+v2_area <- function(valor) {
+  usa <- rotina_geo$community_area %in% areas_com_taxa
+  v <- valor[usa]; g <- rotina_geo$community_area[usa]
+  p <- mean(rotina_geo$reprovou[usa])
+  100 * sum(tapply(v, g, length) / length(v) * (tapply(v, g, mean) - mean(v))^2) /
+    (p * (1 - p))
+}
+stopifnot("v2_area() difere da v_cramer()" =
+            isTRUE(all.equal(v2_area(rotina_geo$reprovou), comp_area$v$v2_pct)))
+
+esp_tipo  <- ave(rotina_geo$reprovou, rotina_geo$grupo_estabelecimento)
+esp_risco <- ave(rotina_geo$reprovou, rotina_geo$grupo_estabelecimento, rotina_geo$risco)
+v2_mistura_tipo  <- v2_area(esp_tipo)
+v2_mistura_risco <- v2_area(esp_risco)
+
+tipo_maior  <- grupo_maior(rotina_geo, "grupo_estabelecimento")
+so_maior    <- filter(rotina_geo, grupo_estabelecimento == tipo_maior)
+v2_so_maior <- v_cramer(so_maior, "reprovou", "community_area")$v2_pct
+```
+
+Isto responde à pergunta que a 02 deixou em aberto. Além do acaso, a parte da variância da reprovação explicada pela área é de `r rotulo_pp(alem[["Community area"]], 2)`, contra `r rotulo_pp(alem[["Tipo de estabelecimento"]], 2)` do tipo de estabelecimento e `r rotulo_pp(alem[["Risco"]], 2)` do risco. O lugar pesa cerca de `r round(alem[["Community area"]] / alem[["Tipo de estabelecimento"]])` vezes o tipo. Mas mesmo a área deixa de fora `r rotulo_pct(100 - comp_area$v$v2_pct)` da variância: quase toda a diferença entre uma inspeção que reprova e uma que passa acontece dentro da mesma área.
+
+**Exploratório.** Uma explicação simples para a diferença entre as áreas seria a mistura: uma área com mais tipos que reprovam mais teria taxa maior sem que o lugar importasse. Para medir isso, o V² da área foi recalculado trocando o Fail de cada inspeção pela taxa do seu tipo. A variação que sobra entre as áreas é só a que a mistura produziria. Dá `r rotulo_pct(v2_mistura_tipo, 2)` com o tipo e `r rotulo_pct(v2_mistura_risco, 2)` com tipo e risco juntos, contra `r rotulo_pct(comp_area$v$v2_pct, 2)` observados. E só entre as inspeções de `r tipo_maior` (`r rotulo_num(nrow(so_maior))`), o V² da área é `r rotulo_pct(v2_so_maior, 2)`. A diferença entre as áreas não vem da mistura de tipos e riscos.
+
+## 7.4 As duas áreas mais baixas são aeroportos (exploratório)
+
+```{r}
+#| label: interpretacao-aeroportos
+
+# Endereços dos aeroportos: O'Hare (11601 W Touhy Ave) e Midway (5700 S Cicero
+# Ave, dentro de Garfield Ridge)
+eh_aeroporto <- function(endereco) grepl("11601 W TOUHY|5700 S CICERO", toupper(endereco))
+
+aero <- rotina_geo %>%
+  filter(community_area %in% c("O'Hare", "Garfield Ridge")) %>%
+  mutate(local = paste0(community_area,
+                        ifelse(eh_aeroporto(address), ": aeroporto", ": resto da área")))
+aero_tab <- taxa_com_ic(aero, "reprovou", "local")
+
+formatar_ic(aero_tab, "Local") %>%
+  mostrar()
+
+pct_aero <- function(a) {
+  s <- filter(aero, community_area == a)
+  100 * mean(eh_aeroporto(s$address))
+}
+taxa_local <- function(l) aero_tab$taxa_pct[aero_tab$local == l]
+lic_aero   <- n_distinct(rotina_geo$estab_id[eh_aeroporto(rotina_geo$address)], na.rm = TRUE)
+```
+
+Em O'Hare, `r rotulo_pct(pct_aero("O'Hare"))` das inspeções de rotina são no endereço do aeroporto, com taxa de `r rotulo_pct(taxa_local("O'Hare: aeroporto"))`, contra `r rotulo_pct(taxa_local("O'Hare: resto da área"))` no resto da área. Em Garfield Ridge, o aeroporto Midway tem `r rotulo_pct(pct_aero("Garfield Ridge"))` das rotinas e taxa de `r rotulo_pct(taxa_local("Garfield Ridge: aeroporto"))`; fora dele, a área fica em `r rotulo_pct(taxa_local("Garfield Ridge: resto da área"))`, perto da taxa da cidade (`r rotulo_pct(mu_pct)`).
+
+O tipo de estabelecimento não separa os aeroportos, porque lá quase tudo é Restaurante. Em O'Hare, a taxa da área é quase só a do aeroporto; em Garfield Ridge, o Midway puxa a taxa da área para baixo. Os dois endereços reúnem `r lic_aero` licenças.
+
+## 7.5 As áreas diferem mais no desfecho do problema do que em encontrá-lo (exploratório)
+
+```{r}
+#| label: interpretacao-fail-pwc
+
+# Fail / (Fail ou PwC): das inspeções com problema crítico ou grave, a fração
+# que terminou em Fail ("não corrigido na hora", D3), e não em PwC
+fracao <- comp_area$principal %>%
+  select(community_area, fail = taxa_pct) %>%
+  inner_join(select(comp_area$secundario, community_area, nc = taxa_pct),
+             by = "community_area") %>%
+  filter(!is.na(fail), !is.na(nc)) %>%
+  mutate(fracao = 100 * fail / nc)
+
+fr_max <- fracao[which.max(fracao$fracao), ]
+fr_min <- fracao[which.min(fracao$fracao), ]
+fr_ref <- fracao[fracao$community_area == ref_area, ]
+```
+
+Dividir a taxa de Fail pela de não conformidade dá a fração das inspeções com problema crítico ou grave que terminam em Fail, e não em Pass w/ Conditions: "não corrigido na hora" contra "corrigido" (D3). Entre as `r nrow(fracao)` áreas com as duas taxas, essa fração vai de `r pct_num(fr_min$fracao, 0)`% (`r fr_min$community_area`) a `r pct_num(fr_max$fracao, 0)`% (`r fr_max$community_area`), com mediana de `r pct_num(median(fracao$fracao), 0)`%; na cidade, é `r pct_num(100 * eb$mu / eb_sec$mu, 0)`%.
+
+Em `r fr_max$community_area`, `r rotulo_pct(fr_max$nc)` das inspeções encontram problema e `r rotulo_pct(fr_max$fail)` reprovam. Em `r ref_area`, `r rotulo_pct(fr_ref$nc)` encontram problema, quase o mesmo, e só `r rotulo_pct(fr_ref$fail)` reprovam. Entre as áreas, a taxa de Fail acompanha mais essa fração (correlação de `r rotulo_num(cor(fracao$fail, fracao$fracao), 2)`) do que a não conformidade (`r rotulo_num(cor(fracao$fail, fracao$nc), 2)`).
+
+Duas leituras cabem nos dados, e este documento não separa uma da outra: os problemas de algumas áreas são de um tipo que não se corrige na hora, ou a decisão entre Fail e PwC muda de uma equipe de fiscalização para outra. A segunda conversa com a queda do PwC vista na 03. A fração é uma razão entre duas taxas, sem IC: descreve, e não testa.
+
+## 7.6 O que é robusto
+
+```{r}
+#| label: interpretacao-robustez
+
+conclusoes_sp <- comparacoes[[1]]$Conclusão
+para_zero     <- sum(conclusoes_sp == "muda: acima de zero → inclui o zero")
+ref_sem_pand  <- versoes[[1]]$tab$taxa_pct[versoes[[1]]$tab$community_area == ref_area]
+ref_pandemia  <- taxa_com_ic(filter(rotina_geo, community_area == ref_area,
+                                    data_inspecao >= inicio_pandemia,
+                                    data_inspecao <= fim_pandemia), "reprovou")
+
+# Onde a suavização mais pesa: menor peso, e maior mudança entre as áreas com taxa bruta
+menor_peso <- eb$tabela %>% arrange(peso) %>% head(2)
+maior_desl <- comp_area$principal %>%
+  inner_join(select(eb$tabela, community_area, taxa_eb_pct), by = "community_area") %>%
+  filter(!is.na(taxa_pct)) %>%
+  slice_max(abs(taxa_eb_pct - taxa_pct), n = 1, with_ties = FALSE)
+```
+
+A ordem das áreas quase não muda em nenhuma versão: a correlação de postos das taxas suavizadas fica entre `r rotulo_num(min(resumo_sens$spearman), 2)` e `r rotulo_num(max(resumo_sens$spearman), 2)`. Na unidade C, a conclusão muda em `r resumo_sens$muda[2]` de `r resumo_sens$total[2]` áreas; sem as licenças multiendereço, em `r resumo_sens$muda[3]`; sem as possíveis duplicatas, em `r resumo_sens$muda[4]`. Medir por estabelecimento em vez de por inspeção não mexe no mapa.
+
+Sem a pandemia, a conclusão muda em `r resumo_sens$muda[1]` de `r resumo_sens$total[1]` áreas, `r para_zero` delas de "acima de zero" para "inclui o zero". O motivo é a referência, e não as áreas: `r ref_area` reprovou `r fmt_taxa(ref_pandemia$taxa_pct, ref_pandemia$ic_inf_pct, ref_pandemia$ic_sup_pct)` de 03/2020 a 06/2021 e `r rotulo_pct(ref_sem_pand)` sem esse período. Com a referência mais alta, as diferenças positivas encolhem. A taxa da cidade quase não muda: `r rotulo_pct(100 * versoes[[1]]$eb$mu)` sem a pandemia, contra `r rotulo_pct(mu_pct)`.
+
+A suavização mexe pouco no mapa: o peso mediano da própria área é `r rotulo_pct(100 * median(eb$tabela$peso), 0)`, e por isso os dois mapas da seção 3.2 quase coincidem. Ela pesa nas áreas com poucas inspeções, como `r lista_pt(paste0(menor_peso$community_area, " (", rotulo_num(menor_peso$n), " inspeções, peso de ", rotulo_pct(100 * menor_peso$peso, 0), ")"))`. Entre as áreas com taxa bruta, a que mais muda é `r maior_desl$community_area`, de `r rotulo_pct(maior_desl$taxa_pct)` para `r rotulo_pct(maior_desl$taxa_eb_pct)`.
+
+## 7.7 O que fica em aberto
+
+- **Quem inspeciona.** A seção 7.5 aponta para a equipe de fiscalização, mas o dataset não traz o fiscal nem o distrito. Se a prefeitura publicar a divisão das equipes por região, as áreas podem ser agrupadas por ela.
+- **Os aeroportos.** São um grupo à parte que a D5 não separa. Um mapa sem os dois endereços seria uma análise exploratória nova, e entraria rotulado como tal.
+- **O Navy Pier.** Fica fora do mapa por `r rotulo_num(max(pier$dist_m), 1)` m. A regra da D8 não muda; o custo fica registrado na verificação 8.
+- **Fail ou PwC ao longo do tempo.** Se a fração da seção 7.5 caiu de forma desigual entre as áreas junto com o PwC da 03.

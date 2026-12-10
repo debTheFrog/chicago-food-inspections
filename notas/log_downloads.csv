@@ -1,2 +1,3 @@
 "fonte","url","arquivo","baixado_em","tamanho_mb","md5"
 "inspecoes","https://data.cityofchicago.org/api/views/4ijn-s7e5/rows.csv?accessType=DOWNLOAD","dados/brutos/food_inspections_2026-11-09.csv","2026-11-09 13:03",348.9,"f7d935111c913b6fb83d33213f23f53b"
+"community_areas","https://data.cityofchicago.org/api/views/igwz-8jzy/rows.csv?accessType=DOWNLOAD","dados/brutos/community_areas_2026-12-10.csv","2026-12-10 12:01",2,"82e596e1ba55d29a4b5e0da22feace27"

@@ -283,7 +283,7 @@ Risk 1 → Alto; Risk 2 → Médio; Risk 3 → Baixo; "All" (90 linhas) e vazio 
 
 **Consequência:** as 1.064 inspeções sem coordenadas, e as que caírem fora do polígono, ficam fora só dos mapas e das taxas por área. O número de inspeções fora do polígono é registrado no "Histórico de mudanças" quando a análise espacial for feita. Ele não altera a regra, só mede seu efeito.
 
-**Implementação:** fase espacial (`analises/04_espacial.qmd`). Os limites das community areas entram no `R/00_baixar.R` nessa fase; o cálculo usa o pacote `sf`, com projeção EPSG:3435, e cria as colunas `dentro_chicago` e `community_area`.
+**Implementação:** fase espacial (`analises/04_espacial.qmd`). Os limites das community areas entram no `R/00_baixar.R` nessa fase (dataset *Boundaries - Community Areas*; ver "Fontes"); o cálculo usa o pacote `sf`, com projeção EPSG:3435, e cria as colunas `dentro_chicago` e `community_area`. Sem coordenadas, `dentro_chicago` fica `NA`. Um ponto exatamente na divisa entre duas áreas cai nas duas e fica com a de menor número.
 
 ---
 
@@ -334,6 +334,14 @@ Misturar os tipos (A) faria comparações como "restaurante × mercado" refletir
 - O V de Cramér vem da `v_cramer()`, também em `R/funcoes.R`, calculado sobre os grupos com taxa reportada. Com desfecho 0/1, V² é a fração da variância do desfecho explicada pelo grupo; a função foi conferida contra o `chisq.test()` e contra o R² de uma regressão nos grupos.
 - As referências de cada comparação, o uso só de anos completos na comparação por mês do ano e o critério de "conclusão muda" nas análises de sensibilidade estão escritos na `analises/02_descritiva.qmd`, definidos antes da primeira renderização.
 - Na `analises/03_operacional.qmd`, também definidos antes da primeira renderização: o horizonte de 180 dias depois de cada Fail (o mesmo da censura da D6), o limite comum para o intervalo entre rotinas (a distância entre 01/2010 e 01/07/2018) e as três versões de sensibilidade, aplicadas aos pares de inspeções do mesmo estabelecimento.
+- Na `analises/04_espacial.qmd`, também definidos antes da primeira renderização:
+  - **Suavização Bayes empírica:** método dos momentos de Marshall (1991). A taxa suavizada é `mu + B * (taxa bruta − mu)`, com `B = tau2 / (tau2 + sigma2 / n)`, em que `mu` é a taxa da cidade e `tau2` é a variância entre as áreas já sem o ruído. O ruído `sigma2 / n` é a variância binomial multiplicada pelo efeito de desenho, porque as inspeções do mesmo estabelecimento não são independentes. O efeito de desenho é a mediana, entre as áreas com IC, da variância do bootstrap por estabelecimento dividida pela binomial; o erro-padrão do bootstrap sai da largura do IC de 95%. A taxa suavizada vale para todas as áreas com inspeção, inclusive as com menos de 100; a taxa bruta continua seguindo o n mínimo.
+  - **Leitura do V²:** o V² de cada agrupamento aparece ao lado do V² do acaso, a média de 1.000 permutações dos grupos entre estabelecimentos (semente 2026).
+  - **Sensibilidade:** quatro versões. Sem a pandemia e a unidade C são comparadas com a análise por inspeção; a unidade C sem licenças multiendereço e sem possíveis duplicatas, com a unidade C. Vale a regra de "conclusão muda" da 02, e a ordem das taxas suavizadas é comparada pela correlação de postos (Spearman).
+- Validação da suavização e da permutação com dados simulados: 77 áreas, 3,6 inspeções por estabelecimento, correlação de 0,09 entre inspeções do mesmo estabelecimento e 30 repetições por cenário.
+  - **Áreas diferentes** (desvio-padrão verdadeiro de 4 p.p.): o desvio estimado foi de 3,97 p.p., e o erro (raiz do erro quadrático médio) caiu de 1,98 p.p. na taxa bruta para 1,70 p.p. na suavizada.
+  - **Áreas iguais:** o erro caiu de 2,05 p.p. para 0,23 p.p.; sem o efeito de desenho, ficaria em 0,38 p.p. O V² observado médio (0,132%) coincidiu com o V² médio das permutações (0,132%). A fórmula para inspeções independentes, (grupos − 1) / n, daria 0,101%.
+  - **Efeito de desenho:** o estimado ficou entre 1,27 e 1,28, perto do 1,30 previsto pela teoria.
 
 ---
 
@@ -351,7 +359,7 @@ Todas são contagens descritivas e não calculam nenhuma taxa por grupo, então 
 | 5 | Linhas sem licença utilizável | 859 (19 vazias + 840 "0") | D4 |
 | 6 | `violations` vazio entre Pass e entre Fail, pós-2018 | 29,8% × 2,6% | D7 |
 | 7 | Período a que se referem os 16,1% (não conclusivas) e os 21,1% (PwC) | pós-07/2018 | D2, D3 |
-| 8 | Inspeções fora do polígono de Chicago | adiada para a análise espacial: mede o efeito da D8, não altera a regra | D8 |
+| 8 | Inspeções fora do polígono de Chicago | feita em 10/12/2026, com dados até 31/10/2026. Base limpa: 324 (0,10%) fora do polígono, 1.064 (0,33%) sem coordenadas e 0 na divisa entre duas áreas. Das 324, 319 são do Navy Pier (700, 800 e 900 E Grand Ave), a menos de 3 m do limite. Na rotina conclusiva da janela, 49 ficam fora, e a taxa de reprovação é 24,1% com ou sem elas | D8 |
 
 ---
 
@@ -360,6 +368,7 @@ Todas são contagens descritivas e não calculam nenhuma taxa por grupo, então 
 - Dataset: *Food Inspections*, City of Chicago Data Portal, ID `4ijn-s7e5`. <https://data.cityofchicago.org/Health-Human-Services/Food-Inspections/4ijn-s7e5>
 - Descrição dos campos (definições de Results, Risk e Inspection Type), PDF publicado junto com o dataset: <https://data.cityofchicago.org/api/assets/BAD5301B-681A-4202-9D25-51B2CAE672FF>. O documento é anterior a 2018 e usa os termos "critical" e "serious" para as violações.
 - Nota sobre a mudança de procedimento de 01/07/2018, indicada na descrição do dataset: <http://bit.ly/2yWd2JB>
+- Limites das 77 community areas (D8): *Boundaries - Community Areas*, City of Chicago Data Portal, ID `igwz-8jzy`, com a geometria em texto (WKT), em longitude e latitude. <https://data.cityofchicago.org/d/igwz-8jzy>
 
 ---
 
@@ -372,3 +381,4 @@ Todas são contagens descritivas e não calculam nenhuma taxa por grupo, então 
 | 07/12/2026 | D4 | Remoção restrita às 112 cópias exatas; os demais grupos da regra original (licença + data + tipo + resultado) passam a ser marcados com `possivel_duplicata`. Números de referência atualizados para a base limpa. | Ao preparar o 02, a verificação 9 mostrou que a regra original removeria 798 linhas, a maioria de inspeções distintas (nomes, endereços ou violações diferentes). Mudança motivada pela qualidade do dado; nenhuma taxa foi calculada. |
 | 07/12/2026 | D1 | Coluna `mes_incompleto` acrescentada à implementação | Sem ela, as séries de volume desde 2010 não teriam como excluir o mês incompleto, como a D1 manda. A regra não mudou. |
 | 09/12/2026 | D6 | Deixa de ser provisória: N = 36 dias. Cálculo restrito a Fails ocorridos até 180 dias antes de `data_corte`; desempate no mesmo dia pelo `inspection_id` | Registro previsto na própria D6, feito antes de qualquer análise operacional. A restrição corrige a censura à direita e muda o N em 1 dia (35 → 36). Nenhuma taxa foi calculada. |
+| 10/12/2026 | D8 | Verificação 8 concluída: 324 inspeções da base limpa (0,10%) fora do polígono, 319 delas no Navy Pier; 49 na rotina conclusiva da janela. A regra não muda. | Registro previsto na própria D8. O polígono oficial deixa a ponta do Navy Pier fora da cidade. O efeito na taxa de reprovação é desprezível (24,1% nos dois casos); o custo fica registrado como limitação da análise espacial. |
