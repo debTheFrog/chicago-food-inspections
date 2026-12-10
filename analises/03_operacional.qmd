@@ -17,7 +17,7 @@ knitr:
     warning: true    # os avisos da taxa_com_ic() (IC instável) precisam aparecer
 ---
 
-Este documento descreve a fiscalização, e não os estabelecimentos: quantas inspeções a prefeitura faz, quantas visitas terminam sem avaliar a cozinha, quanto tempo passa entre duas inspeções de rotina e o que acontece depois de um Fail. Tudo o que ele calcula, e como os resultados são lidos, foi definido **antes da primeira renderização**: as regras vêm de `notas/decisoes.md` (D1 a D10) e do quadro "Como ler" abaixo. A seção de achados é gerada a partir dos números, sem texto escrito à mão.
+Este documento descreve a fiscalização, e não os estabelecimentos: quantas inspeções a prefeitura faz, quantas visitas terminam sem avaliar a cozinha, quanto tempo passa entre duas inspeções de rotina e o que acontece depois de um Fail. Tudo o que ele calcula, e como os resultados são lidos, foi definido **antes da primeira renderização**: as regras vêm de `notas/decisoes.md` (D1 a D10) e do quadro "Como ler" abaixo. A seção de achados é gerada a partir dos números, sem texto escrito à mão. A seção 8, de interpretação, foi escrita depois da primeira renderização, lendo esses resultados.
 
 Os dados vêm de dois lugares. As bases limpas em `.rds` alimentam as séries desde 2010 e as proporções por visita. O banco DuckDB montado pelo `R/04_banco.R` alimenta as análises que seguem cada estabelecimento no tempo: as views dele ordenam as inspeções de cada licença e ligam cada reinspeção à sua origem (D6). As consultas ao banco aparecem como blocos de SQL.
 
@@ -1193,6 +1193,267 @@ Esta lista é gerada a partir dos números, sem texto escrito à mão, para que 
 8. **Sensibilidade:** nas reinspeções por origem, a conclusão muda em `r sum(versoes_origem$Conclusão != "mantida")` de `r nrow(versoes_origem)` versões alternativas.
 9. **Pass w/ Conditions mês a mês:** `r listar_taxas(pwc_extremos)`; diferença de `r dif_extremos(pwc_extremos)`. Fail: `r listar_taxas(fail_extremos)`; diferença de `r dif_extremos(fail_extremos)`.
 10. **Resultado anterior e o seguinte:** `r resumir(persistencia, v_pares[v_pares$agrupamento == "Resultado da rotina anterior", ])` Na mesma população, V² do tipo de estabelecimento = `r rotulo_pct(v_pares$v2_pct[v_pares$agrupamento == "Tipo de estabelecimento"], 2)` e do risco = `r rotulo_pct(v_pares$v2_pct[v_pares$agrupamento == "Risco"], 2)`. Nas versões alternativas, a conclusão muda em `r sum(versoes_persist$Conclusão != "mantida")` de `r nrow(versoes_persist)` diferenças.
+
+# 8. Interpretação
+
+Esta seção foi escrita depois da primeira renderização, lendo os resultados acima; ao contrário dos achados, ela tem texto escrito à mão. Os números continuam vindo do código e se atualizam com os dados, mas as frases são a leitura de uma versão dos dados. Se a data de corte mudar, um aviso aparece logo abaixo até que a seção seja relida.
+
+Algumas contas desta seção não estão nas seções anteriores: a composição do tipo Outros (8.1), o PwC e o Fail por ano, que repetem com IC a tabela da seção 8.4 da descritiva (8.4), e a contagem dos meses mais recentes (8.6). Elas foram feitas depois de ver os resultados, para ler os números acima: descrevem, e não testam nada.
+
+```{r}
+#| label: interpretacao-versao
+#| output: asis
+
+# Data de corte dos dados lidos quando esta seção foi escrita. Com dados
+# novos, releia a seção e atualize esta data para tirar o aviso.
+corte_interpretacao <- as.Date("2026-10-31")
+
+if (data_corte != corte_interpretacao) {
+  cat("\n::: {.callout-warning title=\"Interpretação escrita para outra versão dos dados\"}\n",
+      "Esta seção foi escrita com os dados até ", format(corte_interpretacao, "%d/%m/%Y"),
+      ", e o documento agora usa dados até ", format(data_corte, "%d/%m/%Y"),
+      ". Os números foram atualizados, mas as frases podem não valer mais.\n:::\n\n",
+      sep = "")
+}
+```
+
+## 8.1 Cada motivo tem o seu tipo de visita
+
+```{r}
+#| label: interpretacao-d2
+
+# ---- Auxiliares do texto desta seção (as duas primeiras, como na descritiva) ----
+lista_pt <- function(x, vazio = "nenhum") {     # "a", "a e b", "a, b e c"
+  if (length(x) == 0) return(vazio)
+  if (length(x) == 1) return(x)
+  paste(paste(x[-length(x)], collapse = ", "), "e", x[length(x)])
+}
+dif_de <- function(tab, grupo) {                 # diferença formatada de um grupo
+  linha <- tab[as.character(tab[[1]]) == grupo, ]
+  fmt_dif(linha$dif_pp, linha$dif_ic_inf_pp, linha$dif_ic_sup_pp)
+}
+taxa_de <- function(tab, grupo) {                # taxa formatada de um grupo
+  linha <- tab[as.character(tab[[1]]) == grupo, ]
+  fmt_taxa(linha$taxa_pct, linha$ic_inf_pct, linha$ic_sup_pct)
+}
+taxa_pct_de <- function(tab, grupo) tab$taxa_pct[as.character(tab[[1]]) == grupo]
+# "2018, jul–dez" vira "2018 (jul–dez)" no texto, como na descritiva
+rotulo_ano_txt <- function(x) sub(", (.*)$", " (\\1)", as.character(x))
+
+# Proporção de uma categoria da D2 num tipo de inspeção (tabela da seção 2.1)
+pct_d2 <- function(tipo, categoria) d2_tipo[[categoria]][d2_tipo$tipo_inspecao == tipo]
+oob_janela <- sum(janela$resultado == "Out of Business")
+oob_rotina <- sum(janela$resultado == "Out of Business" & janela$tipo_inspecao == "Rotina")
+
+# O Outros junta os valores de inspection_type que a D5 não classifica.
+# Um deles, o Non-Inspection, é quase o grupo inteiro
+e_non_insp <- function(dados) toupper(trimws(dados$inspection_type)) == "NON-INSPECTION"
+outros     <- filter(janela, tipo_inspecao == "Outros")
+outros_ni  <- filter(outros, e_non_insp(outros))
+
+ni_ano <- serie %>%
+  filter(e_non_insp(serie)) %>%
+  count(ano = as.integer(format(data_inspecao, "%Y")), name = "registros") %>%
+  tidyr::complete(ano = as.integer(format(inicio_serie, "%Y")):ano_final,
+                  fill = list(registros = 0L))
+ano_ni <- min(ni_ano$ano[ni_ano$registros >= 100])   # 1º ano com 100 registros ou mais
+ni_de  <- function(a) ni_ano$registros[ni_ano$ano == a]
+
+# O V da seção 2.1 sem o Outros, isto é, só entre os tipos de inspeção
+v_sem_outros <- v_cramer(filter(por_tipo, tipo_inspecao != "Outros"),
+                         "nao_avaliou", "tipo_inspecao")
+tipos_reais  <- nao_avaliou_tipo[as.character(nao_avaliou_tipo[[1]]) != "Outros" &
+                                   !is.na(nao_avaliou_tipo$taxa_pct), ]
+menor_tipo   <- tipos_reais[which.min(tipos_reais$taxa_pct), ]
+maior_tipo   <- tipos_reais[which.max(tipos_reais$taxa_pct), ]
+
+# Out of Business: os dois anos mais altos e os anos completos da janela
+oob_pico <- oob_ano %>% slice_max(taxa_pct, n = 2, with_ties = FALSE) %>% arrange(ano)
+primeiro_ano_completo <- as.integer(format(inicio_janela, "%Y")) + 1
+oob_completos <- filter(oob_ano, as.character(ano) %in%
+                          as.character(primeiro_ano_completo:ultimo_ano_completo))
+oob_min <- oob_completos[which.min(oob_completos$taxa_pct), ]
+oob_max <- oob_completos[which.max(oob_completos$taxa_pct), ]
+
+# O último ano completo sem os registros Non-Inspection, que entram no denominador
+ano_ult        <- filter(serie, as.integer(format(data_inspecao, "%Y")) == ultimo_ano_completo)
+oob_ult        <- taxa_pct_de(oob_ano, as.character(ultimo_ano_completo))
+oob_ult_sem_ni <- 100 * mean(ano_ult$resultado[!e_non_insp(ano_ult)] == "Out of Business")
+```
+
+Na janela, `r fmt_taxa(nao_avaliou_geral$taxa_pct, nao_avaliou_geral$ic_inf_pct, nao_avaliou_geral$ic_sup_pct)` das visitas não avaliaram a cozinha, e cada motivo se concentra num tipo de visita. Na rotina, `r rotulo_pct(pct_d2("Rotina", "Out of Business"))` das visitas encontraram o estabelecimento fechado: são `r rotulo_num(oob_rotina)` idas a campo, quase todos os `r rotulo_num(oob_janela)` Out of Business da janela. Na licença, `r rotulo_pct(pct_d2("Licença", "Not Ready"))` terminaram em Not Ready: o estabelecimento ainda não estava pronto para a inspeção. Na reclamação, o motivo mais comum é o No Entry (`r rotulo_pct(pct_d2("Reclamação", "No Entry"))`).
+
+**O tipo Outros é quase todo um registro.** Na janela, `r rotulo_num(nrow(outros_ni))` das `r rotulo_num(nrow(outros))` visitas do Outros têm `inspection_type` igual a Non-Inspection, e `r rotulo_pct(100 * mean(outros_ni$resultado == "No Entry"))` delas terminaram em No Entry. Até `r ano_ni - 1`, esse registro aparecia no máximo `r max(c(0, ni_ano$registros[ni_ano$ano < ano_ni]))` vezes por ano; foram `r rotulo_num(ni_de(ano_ni))` em `r ano_ni` e `r rotulo_num(ni_de(ultimo_ano_completo))` em `r ultimo_ano_completo`. O número continuou alto depois da pandemia, então parece uma mudança duradoura na forma de registrar: a partir de `r ano_ni`, a tentativa de visita sem acesso ganhou um tipo próprio.
+
+Por isso, o V de Cramér da seção 2.1, de `r rotulo_num(v_nao_avaliou$v, 3)`, mede sobretudo esse registro, que por definição não avalia a cozinha. Sem o Outros, o V cai para `r rotulo_num(v_sem_outros$v, 3)`, e a fração da variância explicada, de `r rotulo_pct(v_nao_avaliou$v2_pct, 2)` para `r rotulo_pct(v_sem_outros$v2_pct, 2)`. Entre os tipos que são inspeções de fato, a proporção vai de `r rotulo_pct(menor_tipo$taxa_pct)` (`r tolower(menor_tipo[[1]])`) a `r rotulo_pct(maior_tipo$taxa_pct)` (`r tolower(maior_tipo[[1]])`).
+
+**Out of Business.** Desde 2010, os anos mais altos são `r rotulo_ano_txt(oob_pico$ano[1])` e `r rotulo_ano_txt(oob_pico$ano[2])`, com `r rotulo_pct(oob_pico$taxa_pct[1])` e `r rotulo_pct(oob_pico$taxa_pct[2])` das visitas. Nos anos completos da janela, a proporção ficou entre `r rotulo_pct(oob_min$taxa_pct)` (`r as.character(oob_min$ano)`) e `r rotulo_pct(oob_max$taxa_pct)` (`r as.character(oob_max$ano)`). Além do cuidado da seção 2.2 (são visitas a estabelecimentos fechados, e não fechamentos), há o Non-Inspection: desde `r ano_ni`, ele entra no denominador e quase nunca é Out of Business (`r rotulo_num(sum(outros_ni$resultado == "Out of Business"))` dos `r rotulo_num(nrow(outros_ni))` registros da janela). Sem ele, a proporção de `r ultimo_ano_completo` seria de `r rotulo_pct(oob_ult_sem_ni)`, e não de `r rotulo_pct(oob_ult)`: a diferença é pequena e não muda a leitura da série.
+
+## 8.2 Uma rotina por ano, na ordem do risco
+
+```{r}
+#| label: interpretacao-frequencia
+
+# Os dois anos de mediana mais longa, o de mediana mais curta e o primeiro ano completo
+anos_longos    <- dias_ano %>% slice_max(mediana, n = 2, with_ties = FALSE) %>% arrange(grupo)
+ano_mais_curto <- dias_ano[which.min(dias_ano$mediana), ]
+ano_inicial    <- dias_ano[as.character(dias_ano$grupo) == as.character(primeiro_ano_completo), ]
+acima_do_teto  <- sum(!is.na(rotinas_seq$data_anterior)) - dias_geral$n
+
+# Uma coluna (mediana, n etc.) de um risco numa versão da seção 5.1
+do_risco <- function(versao, risco, coluna = "mediana") {
+  d <- dias_versoes[[versao]]
+  d[[coluna]][as.character(d$grupo) == risco]
+}
+risco_baixo <- dias_risco[as.character(dias_risco$grupo) == "Baixo", ]
+
+# % dos intervalos de um risco que a versão sem a pandemia tira
+pct_sai <- function(risco) {
+  100 * (1 - do_risco("Sem a pandemia", risco, "n") / do_risco("Principal", risco, "n"))
+}
+```
+
+A mediana de `r rotulo_dias(dias_geral$mediana)` dias entre duas rotinas do mesmo estabelecimento é, na prática, uma rotina por ano. A ordem segue o risco, como diz a descrição oficial (D4): `r listar_medianas(dias_risco)`. O teto de `r rotulo_num(limite_dias)` dias da seção 3 quase não age nestes dados: só `r rotulo_num(acima_do_teto)` intervalos passavam dele.
+
+A pandemia aparece com atraso, porque o intervalo é contado na rotina que o fecha. As medianas mais longas são as de `r lista_pt(rotulo_ano_txt(anos_longos$grupo))` (`r lista_pt(rotulo_dias(anos_longos$mediana))` dias), o que combina com rotinas que, depois da redução de visitas da pandemia, voltaram a estabelecimentos vistos pela última vez antes dela. Depois, os intervalos ficaram mais curtos e mais regulares que antes da pandemia: em `r rotulo_ano_txt(ano_mais_curto$grupo)`, a mediana foi de `r rotulo_dias(ano_mais_curto$mediana)` dias, e 75% das rotinas vieram até `r rotulo_dias(ano_mais_curto$q3)` dias depois da anterior; em `r rotulo_ano_txt(ano_inicial$grupo)`, antes da pandemia, a mediana foi de `r rotulo_dias(ano_inicial$mediana)` dias, e 75% vieram até `r rotulo_dias(ano_inicial$q3)`.
+
+**O resultado menos firme é o do risco baixo.** É o menor grupo (`r rotulo_num(risco_baixo$n)` intervalos) e o mais disperso (quartis de `r rotulo_dias(risco_baixo$q1)` a `r rotulo_dias(risco_baixo$q3)` dias), e, com quartis tão distantes, a mediana é sensível a quais intervalos entram. Boa parte dele cai na pandemia: a versão sem ela tira `r rotulo_pct(pct_sai("Baixo"))` dos intervalos do risco baixo, contra `r rotulo_pct(pct_sai("Alto"))` dos do risco alto. Sem esses intervalos, a mediana do risco baixo vai de `r rotulo_dias(do_risco("Principal", "Baixo"))` para `r rotulo_dias(do_risco("Sem a pandemia", "Baixo"))` dias, e a do risco alto, de `r rotulo_dias(do_risco("Principal", "Alto"))` para `r rotulo_dias(do_risco("Sem a pandemia", "Alto"))`. Nessa versão, o risco médio (`r rotulo_dias(do_risco("Sem a pandemia", "Médio"))` dias) e o baixo ficam a `r rotulo_dias(abs(do_risco("Sem a pandemia", "Baixo") - do_risco("Sem a pandemia", "Médio")))` dias um do outro: a distância entre os dois, na versão principal, depende das rotinas feitas na pandemia.
+
+## 8.3 Depois de um Fail, o retorno é rápido
+
+```{r}
+#| label: interpretacao-fail
+
+# Dia mais comum da visita seguinte e a fração de TODOS os Fails que a recebem nesse dia
+contagem_dias <- table(fails_seq$dias_proxima)
+dia_moda      <- as.numeric(names(contagem_dias)[which.max(contagem_dias)])
+pct_dia_moda  <- 100 * max(contagem_dias) / nrow(fails_seq)
+
+# Reinspeções sem origem na D6 e, entre elas, as que vieram depois de N dias
+sem_origem       <- sum(!is.na(reinspecoes$motivo_sem_origem))
+sem_origem_tarde <- sum(reinspecoes$motivo_sem_origem %in% "anterior a mais de N dias")
+
+# Resultado da reinspeção, em % das ligadas a uma origem (tabela da seção 4.3)
+pct_achado <- function(origem_, achado_) {
+  composicao_reinsp$pct[composicao_reinsp$origem == origem_ &
+                          composicao_reinsp$achado == achado_]
+}
+```
+
+Depois de um Fail, a prefeitura volta rápido, e quase sempre com uma reinspeção: ela é a próxima visita, em até `r horizonte` dias, de `r fmt_taxa(reinsp_seguinte$taxa_pct, reinsp_seguinte$ic_inf_pct, reinsp_seguinte$ic_sup_pct)` dos Fails. A mediana é de `r rotulo_dias(dias_fails$mediana)` dias, e o dia mais comum é o `r dia_moda`º: `r rotulo_pct(pct_dia_moda)` de todos os Fails recebem a próxima visita exatamente nesse dia. Isso tem a forma de um retorno com data marcada; os dados não dizem se há uma regra escrita. Só `r rotulo_num(dias_fails$sem_intervalo)` Fails ficam `r horizonte` dias sem nenhuma visita, e um estabelecimento que fechou depois do Fail também aparece assim.
+
+A ligação da D6 deixa poucas reinspeções sem origem: `r rotulo_pct(100 * nrow(ligadas) / sum(funil_d6$n))` das reinspeções da janela têm uma. Parte da sobra é esperada pela própria regra, porque o N é o percentil 95 do intervalo entre um Fail e a visita seguinte: das `r rotulo_num(sem_origem)` reinspeções sem origem na D6, `r rotulo_num(sem_origem_tarde)` vieram mais de `r d6$n_dias` dias depois da conclusiva anterior.
+
+Na reinspeção, a maioria passa: depois de um Fail, `r rotulo_pct(pct_achado("Fail", "Pass"))` dão Pass, `r rotulo_pct(pct_achado("Fail", "Pass w/ Conditions"))` dão Pass w/ Conditions e `r rotulo_pct(pct_achado("Fail", "Fail"))` reprovam de novo. Isso não mede o efeito da fiscalização: a reinspeção não é comparável a uma rotina (D9), e a regressão à média da seção 6.2 também vale aqui.
+
+As reinspeções quase sempre vêm depois de um Fail. A janela tem `r rotulo_num(sum(janela$resultado == "Fail"))` Fails e `r rotulo_num(sum(janela$resultado == "Pass w/ Conditions"))` PwC, mas as reinspeções ligadas são `r rotulo_num(sum(ligadas$origem == "Fail"))` depois de um Fail e só `r rotulo_num(sum(ligadas$origem == "Pass w/ Conditions"))` depois de um PwC: a maior parte dos PwC não leva a uma reinspeção. Isso combina com a D3, pela qual um PwC quer dizer que as violações críticas ou graves encontradas foram corrigidas durante a inspeção; este documento não diz o que distingue os PwC que levam a uma. Nesses casos, a reprovação na reinspeção é bem menor que depois de um Fail, com diferença de `r dif_de(reinsp_origem, "Pass w/ Conditions")`, numa comparação exploratória entre duas situações diferentes (D3).
+
+## 8.4 O PwC caiu junto com três itens (exploratório)
+
+```{r}
+#| label: interpretacao-pwc
+
+# PwC e Fail por ano, para descrever a forma da queda
+rotina_ano   <- mutate(rotina, ano = ano_fator(data_inspecao, inicio_janela))
+pwc_ano      <- taxa_com_ic(rotina_ano, "pwc", "ano")
+fail_ano     <- taxa_com_ic(rotina_ano, "reprovou", "ano")
+meia_largura <- max(c(pwc_ano$ic_sup_pct - pwc_ano$ic_inf_pct,
+                      fail_ano$ic_sup_pct - fail_ano$ic_inf_pct), na.rm = TRUE) / 2
+fail_min     <- fail_ano[which.min(fail_ano$taxa_pct), ]
+fail_max     <- fail_ano[which.max(fail_ano$taxa_pct), ]
+
+# "2018 (jul–dez): 69,7%; 2019: 55,4%; ..."
+listar_anos <- function(tab) {
+  paste(paste0(rotulo_ano_txt(tab[[1]]), ": ", rotulo_pct(tab$taxa_pct)), collapse = "; ")
+}
+
+# Quedas do PwC de um mês para o seguinte, só entre meses vizinhos com taxa
+quedas <- pwc_mes %>%
+  arrange(mes) %>%
+  mutate(mes_anterior = lag(mes), taxa_anterior = lag(taxa_pct),
+         queda = taxa_pct - taxa_anterior) %>%
+  filter(!is.na(queda), mes_anterior == as.Date(format(mes - 1, "%Y-%m-01"))) %>%
+  arrange(queda)
+
+# PwC do ano inteiro do maior salto, para ver se o nível ficou depois dele
+ano_salto     <- format(quedas$mes[1], "%Y")
+pwc_ano_salto <- pwc_ano$taxa_pct[substr(as.character(pwc_ano$ano), 1, 4) == ano_salto]
+
+# Itens do mapa de calor: variação do primeiro ano da janela ao último ano completo
+ano_inicial_mapa <- levels(mapa_itens$ano)[1]
+variacao_itens <- mapa_itens %>%
+  filter(as.character(ano) %in% c(ano_inicial_mapa, as.character(ultimo_ano_completo))) %>%
+  mutate(ponta = if_else(as.character(ano) == ano_inicial_mapa, "inicio", "fim")) %>%
+  select(numero, descricao, ponta, pct) %>%
+  tidyr::pivot_wider(names_from = ponta, values_from = pct) %>%
+  mutate(variacao = fim - inicio) %>%
+  arrange(variacao)
+quedas_itens <- head(variacao_itens, 3)
+outros_itens <- variacao_itens[-(1:3), ]
+maior_outro  <- outros_itens[which.max(abs(outros_itens$variacao)), ]
+
+item_txt <- function(i) {
+  paste0("o ", quedas_itens$numero[i], " (*", descricao_curta(quedas_itens$descricao[i], 100),
+         "*), de ", rotulo_pct(quedas_itens$inicio[i], 0), " para ",
+         rotulo_pct(quedas_itens$fim[i], 0))
+}
+```
+
+O PwC da rotina caiu de `r taxa_de(pwc_extremos, nome_primeiros)` nos 12 primeiros meses da janela para `r taxa_de(pwc_extremos, nome_ultimos)` nos 12 últimos, uma diferença de `r dif_extremos(pwc_extremos)`. O Fail terminou perto de onde começou, com diferença de `r dif_extremos(fail_extremos)`, mas não ficou parado no caminho: por ano, foi de `r rotulo_pct(fail_min$taxa_pct)` em `r rotulo_ano_txt(fail_min$ano)` a `r rotulo_pct(fail_max$taxa_pct)` em `r rotulo_ano_txt(fail_max$ano)`. A seção 8.4 da descritiva mostrou que a queda da não conformidade é a queda do PwC; a seção 6.1 olhou a forma dessa queda e os itens de violação, os dois sinais com leitura fixada antes dos dados.
+
+**A forma.** O PwC por ano foi: `r listar_anos(pwc_ano)`. O IC de 95% de cada ano, no PwC e no Fail, tem meia-largura de no máximo `r rotulo_num(meia_largura, 1)` p.p., bem menos que a queda. A queda tem as duas formas da seção 6.1: uma descida gradual, ao longo de vários anos, e, no meio dela, um degrau. A maior queda de um mês para o seguinte foi de `r rotulo_mes_ano(quedas$mes_anterior[1])` para `r rotulo_mes_ano(quedas$mes[1])`, de `r rotulo_pct(quedas$taxa_anterior[1])` para `r rotulo_pct(quedas$taxa_pct[1])`, e o nível ficou: o PwC de `r ano_salto` inteiro foi de `r rotulo_pct(pwc_ano_salto)`. A segunda maior queda mensal, de `r rotulo_pp(quedas$queda[2])`, ficou bem abaixo dessa. O degrau é anterior à pandemia, que começa em `r rotulo_mes_ano(inicio_pandemia)` (D1). Pela leitura fixada, a descida gradual não separa as duas explicações; o degrau é uma data para procurar nos documentos da prefeitura.
+
+**Os itens.** Os três itens que mais caíram de `r rotulo_ano_txt(ano_inicial_mapa)` a `r ultimo_ano_completo`, em % das rotinas do ano, foram `r item_txt(1)`; `r item_txt(2)`; e `r item_txt(3)`. Nos outros `r nrow(outros_itens)` itens do mapa, a maior variação foi de `r rotulo_pp(maior_outro$variacao)`, no item `r maior_outro$numero` (*`r descricao_curta(maior_outro$descricao, 100)`*). Os três que caíram tratam de procedimento e de treinamento, e não da condição física da cozinha.
+
+**Leitura.** Pelo critério da seção 6.1, a mudança do PwC aparece também no que os fiscais registram, mas concentrada em poucos itens. Isso ainda não separa as explicações da descritiva: os estabelecimentos podem ter passado a cumprir essas exigências, ou os fiscais podem ter deixado de citá-las. Pela D3, um PwC quer dizer que houve violação crítica ou grave, corrigida durante a inspeção; se esses três itens costumavam levar ao PwC, a queda deles pode responder por boa parte da queda do PwC. Este documento não testa isso (8.7).
+
+## 8.5 O histórico pesa mais que a categoria, mas pouco (exploratório)
+
+```{r}
+#| label: interpretacao-persistencia
+
+v2_de <- function(agrupamento) v_pares$v2_pct[v_pares$agrupamento == agrupamento]
+```
+
+Depois de uma rotina com Fail, a seguinte reprova em `r taxa_de(persistencia, "Fail")`; depois de um Pass, em `r taxa_de(persistencia, "Pass")`. Pela leitura fixada antes dos dados, o histórico do estabelecimento diz mais sobre a próxima rotina que a categoria a que ele pertence: o resultado anterior explica `r rotulo_pct(v2_de("Resultado da rotina anterior"), 2)` da variância da reprovação, contra `r rotulo_pct(v2_de("Tipo de estabelecimento"), 2)` do tipo de estabelecimento e `r rotulo_pct(v2_de("Risco"), 2)` do risco.
+
+Mas os valores são pequenos, como os da descritiva (8.1): `r rotulo_pct(100 - taxa_pct_de(persistencia, "Fail"))` das rotinas que vêm depois de um Fail não reprovam. O histórico ajuda a separar grupos com mais e menos chance de reprovar, mas não prevê uma inspeção específica.
+
+Há um cuidado além dos da seção 6.2. O PwC mudou de peso na janela (8.4): foi o resultado de `r rotulo_pct(taxa_pct_de(pwc_extremos, nome_primeiros))` das rotinas nos 12 primeiros meses e de `r rotulo_pct(taxa_pct_de(pwc_extremos, nome_ultimos))` nos 12 últimos. No começo da janela, um PwC era o resultado comum; no fim, um resultado mais raro. O grupo "rotina anterior com PwC" junta os dois momentos, e a diferença dele para a referência (`r ref_anterior`), de `r dif_de(persistencia, "Pass w/ Conditions")`, é uma média sobre essa mudança.
+
+Se a categoria quase não prevê a reprovação, mas o histórico do próprio estabelecimento prevê um pouco mais, parte da variação está em algo que acompanha o estabelecimento e que a categoria não captura. Isso conversa com a pergunta que a descritiva deixou em aberto (8.7 dela): o lugar é um candidato, e também o fiscal, que os dados não identificam.
+
+## 8.6 Os meses mais recentes
+
+```{r}
+#| label: interpretacao-recentes
+
+# Os quatro últimos meses e os mesmos meses um ano antes
+mes_corte    <- as.Date(format(data_corte, "%Y-%m-01"))
+recentes     <- seq(mes_corte, by = "-1 month", length.out = 4)
+um_ano_antes <- function(m) {
+  as.Date(paste0(as.integer(format(m, "%Y")) - 1, format(m, "-%m-01")))
+}
+rotinas_mes  <- count(rotina, mes)
+soma_rotinas <- function(meses) sum(rotinas_mes$n[rotinas_mes$mes %in% meses])
+soma_volume  <- function(meses) sum(volume_mes$inspecoes[volume_mes$mes %in% meses])
+mais_antigo  <- min(recentes)
+pwc_dois     <- pwc_mes %>% filter(mes %in% recentes[1:2], !is.na(taxa_pct)) %>% arrange(mes)
+mais_recente <- max(inspecoes$data_inspecao)   # inclui o mês incompleto
+```
+
+Os últimos meses pedem cuidado. Nos quatro últimos (`r rotulo_mes_ano(mais_antigo)` a `r rotulo_mes_ano(mes_corte)`), há `r rotulo_num(soma_rotinas(recentes))` rotinas conclusivas, contra `r rotulo_num(soma_rotinas(um_ano_antes(recentes)))` nos mesmos meses de um ano antes; no total de inspeções, `r rotulo_num(soma_volume(recentes))` contra `r rotulo_num(soma_volume(um_ano_antes(recentes)))`. Nos dois últimos meses, o PwC ficou em `r lista_pt(paste0(fmt_taxa(pwc_dois$taxa_pct, pwc_dois$ic_inf_pct, pwc_dois$ic_sup_pct), " em ", rotulo_mes_ano(pwc_dois$mes)))`, abaixo do menor PwC anual da janela (`r rotulo_pct(min(pwc_ano$taxa_pct, na.rm = TRUE))`), mas com IC largos, de poucas rotinas, que chegam até esse valor.
+
+Parte da queda pode ser atraso no lançamento: a inspeção mais recente da base é de `r format(mais_recente, "%d/%m/%Y")`, `r as.numeric(mais_recente - data_corte)` dias depois do corte, e uma inspeção de `r rotulo_mes_ano(mes_corte)` lançada no sistema depois do download só aparece no próximo. Mas o atraso não deve explicar tudo: o mais antigo dos quatro meses, `r rotulo_mes_ano(mais_antigo)`, teve mais tempo para ser lançado e mesmo assim tem `r rotulo_num(soma_rotinas(mais_antigo))` rotinas, contra `r rotulo_num(soma_rotinas(um_ano_antes(mais_antigo)))` um ano antes. Com menos rotinas, uma mudança em quais estabelecimentos foram visitados também mexeria no PwC, sem mudança na prática dos fiscais. Antes de ler esses meses como tendência, vale compará-los com o próximo download.
+
+## 8.7 O que fica em aberto
+
+- **Por que o PwC caiu.** A pergunta ficou mais precisa: a queda some quando se olham só as rotinas sem os itens `r lista_pt(as.character(quedas_itens$numero))`? E esses itens também têm um degrau em `r rotulo_mes_ano(quedas$mes[1])`? O mapa de calor é anual e não responde à segunda pergunta. As duas respostas viriam de uma análise exploratória nova, que entraria rotulada como tal.
+- **O que aconteceu em `r rotulo_mes_ano(quedas$mes[1])`.** O degrau do PwC tem data, e ela pode ser procurada nos documentos da prefeitura. O mesmo vale para os anos de Out of Business mais alto, `r rotulo_ano_txt(oob_pico$ano[1])` e `r rotulo_ano_txt(oob_pico$ano[2])`.
+- **O retorno no `r dia_moda`º dia.** Se existe uma regra escrita para o prazo da reinspeção.
+- **A frequência prevista para cada risco.** A descrição oficial diz só que o risco alto é inspecionado com mais frequência (D4). Se houver uma meta escrita, as medianas da seção 3 podem ser comparadas com ela.
+- **O que acompanha o estabelecimento.** A análise espacial vai comparar as community areas (D10), e a seção 8.5 sugere procurar ali parte da variação que a categoria não explica.
+- **Os últimos meses.** Se a queda de rotinas e de PwC desde `r rotulo_mes_ano(mais_antigo)` continua no próximo download.
 
 ```{r}
 #| label: fechar-banco
