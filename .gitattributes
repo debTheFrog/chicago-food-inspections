@@ -1,0 +1,2 @@
+# GitHub (Linguist): conta os .sql na barra de linguagens do repositório
+*.sql linguist-detectable=true

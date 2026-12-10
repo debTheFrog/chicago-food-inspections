@@ -13,3 +13,6 @@ analises/*.html
 analises/*_files/
 relatorio/*.html
 relatorio/*_files/
+
+# Prévia do README gerada pelo RStudio
+README.html
