@@ -21,7 +21,35 @@ Análise de 59.760 inspeções sanitárias de rotina de Chicago, de 01/07/2018 a
 
 **Pré-registro.** As regras da análise (período, população, desfecho, chave do estabelecimento, incerteza) foram escritas em [`notas/decisoes.md`](notas/decisoes.md) antes de calcular qualquer taxa por grupo. Cada mudança posterior está registrada lá, com o motivo.
 
-**Pipeline em R:** `00_baixar` → `01_ler` → `02_limpar` → `03_separar_violacoes` → `04_banco` (DuckDB e SQL) → `05_validar` → análises 01 a 04 → relatório. O `05_validar` refaz em SQL as regras das decisões, de forma independente do R que as aplicou, e as análises só rodam se ele passar.
+```mermaid
+flowchart LR
+  pre[/"notas/decisoes.md<br/>pré-registro"/]
+
+  subgraph dados["Dados"]
+    direction TB
+    baixar["00_baixar.R<br/>baixa e registra o download"] --> ler["01_ler.R<br/>lê o CSV bruto"]
+  end
+
+  subgraph limpeza["Limpeza"]
+    direction TB
+    mapas["02a_criar_mapas.R<br/>grafias → grupos"] --> limpar["02_limpar.R<br/>aplica as decisões"] --> violacoes["03_separar_violacoes.R<br/>uma linha por violação"]
+  end
+
+  subgraph banco["Banco"]
+    direction TB
+    duckdb[("04_banco.R<br/>DuckDB + SQL")] --> validar(["05_validar.R<br/>refaz as regras em SQL"])
+  end
+
+  subgraph documentos["Documentos em Quarto"]
+    direction TB
+    analises["análises 01 a 04"]
+    relatorio["relatório"]
+  end
+
+  dados --> limpeza --> banco -- "só se passar" --> documentos
+  pre -.-> limpeza
+  pre -.-> banco
+```
 
 Toda taxa vem com intervalo de confiança de 95%, calculado por bootstrap por estabelecimento: as inspeções de um mesmo estabelecimento se parecem, e tratá-las como independentes daria intervalos estreitos demais.
 
