@@ -46,7 +46,10 @@ flowchart LR
     relatorio["relatório"]
   end
 
+  exportar["06_exportar_powerbi.R<br/>Parquet para o Power BI"]
+
   dados --> limpeza --> banco -- "só se passar" --> documentos
+  banco -- "só se passar" --> exportar
   pre -.-> limpeza
   pre -.-> banco
 ```
@@ -56,7 +59,7 @@ Toda taxa vem com intervalo de confiança de 95%, calculado por bootstrap por es
 ## Estrutura do repositório
 
 ```
-├── R/          scripts do pipeline (00 a 05) e funções compartilhadas
+├── R/          scripts do pipeline (00 a 06) e funções compartilhadas
 ├── sql/        tabelas e views do banco DuckDB
 ├── analises/   as análises completas, em Quarto
 ├── relatorio/  o resumo do projeto, em Quarto
@@ -77,9 +80,10 @@ source("R/02_limpar.R")
 source("R/03_separar_violacoes.R")
 source("R/04_banco.R")
 source("R/05_validar.R")            # se falhar, as análises param
+source("R/06_exportar_powerbi.R")   # opcional: só para o painel do Power BI
 ```
 
-Depois, renderize as análises e o `relatorio/index.qmd` (botão *Render* do RStudio); os HTML não vão para o Git. Com um download novo, os números mudam: os deste README são dos dados até 31/10/2026.
+Depois, renderize as análises e o `relatorio/index.qmd` (botão *Render* do RStudio); os HTML não vão para o Git. O `R/06_exportar_powerbi.R` grava as tabelas do banco em Parquet, em `dados/powerbi/`, porque o Power BI não lê o arquivo do DuckDB; a coluna `populacao_principal` marca a mesma população da taxa principal do relatório, e a `community_area` vem da mesma `atribuir_area()` do relatório. Os limites das áreas vão também em GeoJSON, para o mapa. Com um download novo, os números mudam: os deste README são dos dados até 31/10/2026.
 
 ## Limitações
 

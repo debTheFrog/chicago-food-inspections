@@ -4,6 +4,8 @@
 #           taxa_com_ic(): taxa com intervalo de confiança por
 #           bootstrap por estabelecimento, como manda a D10.
 #           v_cramer(): tamanho do efeito de um agrupamento (D10).
+#           ler_areas() e atribuir_area(): em qual community area
+#           cai cada inspeção, por ponto-no-polígono (D8).
 # Uso:      source("R/funcoes.R") no início de cada análise.
 # Regra:    a função recebe os dados JÁ filtrados pela análise
 #           (D1, D2, D9). Ela não escolhe população: só calcula.
@@ -284,4 +286,107 @@ v_cramer <- function(dados, desfecho, grupo, n_minimo = 100) {
 
   tibble(grupos = nrow(por_grupo), n = n,
          v = sqrt(qui2_sobre_n), v2_pct = 100 * qui2_sobre_n)
+}
+
+# ---- ler_areas() e atribuir_area() ----------------------------
+# Localização das inspeções (D8), usada pela 04_espacial.qmd, pelo
+# relatório e pelo 06_exportar_powerbi.R. Ficam aqui para a regra
+# existir num lugar só.
+#
+# O pacote sf é chamado com sf:: em vez de library(sf): quem só usa
+# taxa_com_ic() não precisa carregá-lo.
+
+# Nomes em caixa normal; a caixa normal estraga dois nomes, restaurados aqui
+nome_area <- function(x) {
+  x <- stringr::str_to_title(x)
+  x <- sub("^Mckinley", "McKinley", x)
+  sub("^Ohare$", "O'Hare", x)
+}
+
+# Lê o CSV de limites baixado pelo 00_baixar.R e devolve as 77 áreas
+# como objeto sf, na projeção EPSG:3435 (Illinois East, em pés), em
+# ordem de número. A ordem importa: atribuir_area() usa a posição da
+# área para desempatar a divisa.
+ler_areas <- function(arq_limites) {
+
+  limites <- readr::read_csv(arq_limites, show_col_types = FALSE)
+  stopifnot("colunas dos limites mudaram" =
+              all(c("the_geom", "AREA_NUMBE", "COMMUNITY") %in% names(limites)))
+
+  areas <- sf::st_sf(
+    numero         = as.integer(limites$AREA_NUMBE),
+    community_area = nome_area(limites$COMMUNITY),
+    geometry       = sf::st_as_sfc(limites$the_geom, crs = 4326)   # texto WKT, longitude/latitude
+  ) %>%
+    sf::st_transform(3435) %>%                                     # D8: Illinois East, em pés
+    arrange(numero)
+
+  stopifnot(
+    "não são as 77 community areas" = setequal(areas$numero, 1:77),
+    "nome de área repetido"         = !anyDuplicated(areas$community_area),
+    "geometria inválida"            = all(sf::st_is_valid(areas))
+  )
+  areas
+}
+
+# Acrescenta aos dados três colunas, por ponto-no-polígono:
+#   dentro_chicago  o ponto está em alguma área (NA sem coordenadas)
+#   na_divisa       o ponto está em mais de uma área
+#   community_area  o nome da área (NA fora de Chicago ou sem coordenadas)
+# Na divisa, o ponto fica com a área de menor número: uma regra fixa,
+# que não olha os resultados (D8).
+#
+# Argumentos:
+#   dados  tabela com as colunas latitude e longitude
+#   areas  a saída de ler_areas()
+atribuir_area <- function(dados, areas) {
+
+  faltando <- setdiff(c("latitude", "longitude"), names(dados))
+  if (length(faltando) > 0) {
+    stop("Coluna(s) não encontrada(s): ", paste(faltando, collapse = ", "))
+  }
+  ja_tem <- intersect(c("dentro_chicago", "na_divisa", "community_area"), names(dados))
+  if (length(ja_tem) > 0) {
+    stop("Os dados já têm ", paste(ja_tem, collapse = ", "),
+         ": atribuir_area() foi chamada duas vezes?")
+  }
+  if (!identical(areas$numero, sort(areas$numero))) {
+    stop("As áreas não estão em ordem de número: use a saída de ler_areas().")
+  }
+
+  # Cada coordenada distinta é testada uma vez só: as inspeções do
+  # mesmo endereço repetem a mesma coordenada
+  coordenadas <- dados %>%
+    filter(!is.na(latitude), !is.na(longitude)) %>%
+    distinct(longitude, latitude)
+
+  pontos <- sf::st_as_sf(coordenadas, coords = c("longitude", "latitude"),
+                         crs = 4326) %>%
+    sf::st_transform(3435)
+
+  # Para cada ponto, as áreas que o contêm. st_intersects conta a
+  # divisa como dentro; como as áreas estão em ordem de número, min()
+  # dá a de menor número
+  contem   <- sf::st_intersects(pontos, areas)
+  primeira <- vapply(contem, function(i) if (length(i) == 0) NA_integer_ else min(i),
+                     integer(1))
+
+  coordenadas <- coordenadas %>%
+    mutate(dentro_chicago = lengths(contem) > 0,
+           na_divisa      = lengths(contem) > 1,
+           community_area = areas$community_area[primeira])
+
+  n_antes <- nrow(dados)
+  dados   <- left_join(dados, coordenadas, by = c("longitude", "latitude"))
+
+  # D8: dentro_chicago é NA só sem coordenadas; community_area só existe dentro
+  sem_coordenadas <- is.na(dados$latitude) | is.na(dados$longitude)
+  stopifnot(
+    "o join das coordenadas mudou o número de linhas" = nrow(dados) == n_antes,
+    "dentro_chicago NA fora do caso sem coordenadas"  =
+      identical(is.na(dados$dentro_chicago), sem_coordenadas),
+    "community_area incoerente com dentro_chicago"    =
+      identical(!is.na(dados$community_area), dados$dentro_chicago %in% TRUE)
+  )
+  dados
 }

@@ -23,7 +23,7 @@ library(dplyr)
 library(ggplot2)
 library(sf)
 
-source("../R/funcoes.R")         # taxa_com_ic(), v_cramer()
+source("../R/funcoes.R")         # taxa_com_ic(), v_cramer(), ler_areas(), atribuir_area()
 source("../R/tema_graficos.R")   # tema, cores, rótulos, grafico_taxas(), scale_fill_mapa()
 theme_set(theme_projeto())
 
@@ -88,13 +88,6 @@ lista_pt <- function(x, vazio = "nenhum") {     # "a", "a e b", "a, b e c"
   if (length(x) == 0) return(vazio)
   if (length(x) == 1) return(x)
   paste(paste(x[-length(x)], collapse = ", "), "e", x[length(x)])
-}
-
-# Nomes em caixa normal; a caixa normal estraga dois nomes, restaurados aqui
-nome_area <- function(x) {
-  x <- stringr::str_to_title(x)
-  x <- sub("^Mckinley", "McKinley", x)
-  sub("^Ohare$", "O'Hare", x)
 }
 
 # Bayes empírico (D10): taxa suavizada = mu + B * (taxa bruta - mu), com
@@ -195,31 +188,11 @@ rotina <- inspecoes %>%
          pwc     = as.integer(resultado == "Pass w/ Conditions"))
 stopifnot("resultado fora dos três da D3" = all(rotina$resultado %in% names(cores_resultado)))
 
-# ---- Localização (D8), como na 04_espacial.qmd ----
-limites <- readr::read_csv(arq_limites, show_col_types = FALSE)
-areas <- st_sf(
-  numero         = as.integer(limites$AREA_NUMBE),
-  community_area = nome_area(limites$COMMUNITY),
-  geometry       = st_as_sfc(limites$the_geom, crs = 4326)   # texto WKT, longitude/latitude
-) %>%
-  st_transform(3435) %>%                                     # D8: Illinois East, em pés
-  arrange(numero)
-stopifnot("não são as 77 community areas" = setequal(areas$numero, 1:77))
-
-# Cada coordenada distinta é testada uma vez; na divisa, fica a área de menor número
-coordenadas <- rotina %>%
-  filter(!is.na(latitude), !is.na(longitude)) %>%
-  distinct(longitude, latitude)
-contem <- st_as_sf(coordenadas, coords = c("longitude", "latitude"), crs = 4326) %>%
-  st_transform(3435) %>%
-  st_intersects(areas)
-coordenadas$community_area <- areas$community_area[
-  vapply(contem, function(i) if (length(i) == 0) NA_integer_ else min(i), integer(1))
-]
-
-n_antes <- nrow(rotina)
-rotina  <- left_join(rotina, coordenadas, by = c("longitude", "latitude"))
-stopifnot("o join das coordenadas mudou o número de linhas" = nrow(rotina) == n_antes)
+# ---- Localização (D8), com as mesmas funções da 04_espacial.qmd ----
+# ler_areas() e atribuir_area() estão no R/funcoes.R: na divisa, fica a
+# área de menor número
+areas  <- ler_areas(arq_limites)
+rotina <- atribuir_area(rotina, areas)
 
 rotina_geo <- filter(rotina, !is.na(community_area))   # D8: dentro do polígono
 sem_coord  <- sum(is.na(rotina$latitude) | is.na(rotina$longitude))

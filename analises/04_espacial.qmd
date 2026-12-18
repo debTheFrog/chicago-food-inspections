@@ -19,7 +19,7 @@ knitr:
 
 Este documento compara a taxa de reprovação das 77 community areas de Chicago, a última comparação pré-especificada da D10. Tudo o que ele calcula, e como os resultados são lidos, foi definido **antes da primeira renderização**: as regras vêm de `notas/decisoes.md` (D1 a D10) e do quadro "Como ler" abaixo. A seção de achados é gerada a partir dos números, sem texto escrito à mão. A seção 7, de interpretação, foi escrita depois da primeira renderização, lendo esses resultados.
 
-A localização segue a D8. Cada inspeção vai para o mapa por ponto-no-polígono, com os limites oficiais das community areas baixados pelo `R/00_baixar.R`. As colunas `dentro_chicago` e `community_area` são criadas aqui, e não no `R/02_limpar.R`, porque só esta análise depende delas. A seção 1 também fecha a verificação 8 da D8: quantas inspeções caem fora do polígono.
+A localização segue a D8. Cada inspeção vai para o mapa por ponto-no-polígono, com os limites oficiais das community areas baixados pelo `R/00_baixar.R`. As colunas `dentro_chicago` e `community_area` são criadas aqui, pela `atribuir_area()` do `R/funcoes.R`, e não no `R/02_limpar.R`, porque só as análises de lugar dependem delas. A seção 1 também fecha a verificação 8 da D8: quantas inspeções caem fora do polígono.
 
 ::: {.callout-important title="Como ler este documento"}
 - **População:** inspeções de rotina conclusivas, de 01/07/2018 até a data de corte (D1, D2, D9), com coordenadas dentro do polígono de Chicago (D8). As inspeções sem coordenadas ou fora do polígono ficam fora só deste documento.
@@ -39,7 +39,7 @@ library(dplyr)
 library(ggplot2)
 library(sf)
 
-source("../R/funcoes.R")         # taxa_com_ic(), v_cramer()
+source("../R/funcoes.R")         # taxa_com_ic(), v_cramer(), ler_areas(), atribuir_area()
 source("../R/tema_graficos.R")   # tema, cores, rótulos, scale_fill_mapa()
 theme_set(theme_projeto())
 options(knitr.kable.NA = "")
@@ -327,30 +327,10 @@ n_pct <- function(n, total) {
 ```{r}
 #| label: limites
 
-limites <- readr::read_csv(arq_limites, show_col_types = FALSE)
-stopifnot("colunas dos limites mudaram" =
-            all(c("the_geom", "AREA_NUMBE", "COMMUNITY") %in% names(limites)))
-
-# Nomes em caixa normal; a caixa normal estraga dois nomes, restaurados aqui
-nome_area <- function(x) {
-  x <- stringr::str_to_title(x)
-  x <- sub("^Mckinley", "McKinley", x)
-  sub("^Ohare$", "O'Hare", x)
-}
-
-areas <- st_sf(
-  numero         = as.integer(limites$AREA_NUMBE),
-  community_area = nome_area(limites$COMMUNITY),
-  geometry       = st_as_sfc(limites$the_geom, crs = 4326)   # texto WKT, longitude/latitude
-) %>%
-  st_transform(3435) %>%                                     # D8: Illinois East, em pés
-  arrange(numero)
-
-stopifnot(
-  "não são as 77 community areas" = setequal(areas$numero, 1:77),
-  "nome de área repetido"         = !anyDuplicated(areas$community_area),
-  "geometria inválida"            = all(st_is_valid(areas))
-)
+# D8: as 77 áreas na projeção EPSG:3435, em ordem de número. A ler_areas()
+# (R/funcoes.R) para se faltar área, se um nome se repetir ou se alguma
+# geometria for inválida
+areas <- ler_areas(arq_limites)
 
 cidade   <- st_union(areas)   # contorno da cidade inteira
 area_km2 <- as.numeric(units::set_units(st_area(areas), "km^2"))
@@ -365,38 +345,18 @@ Cada inspeção com latitude e longitude recebe `dentro_chicago` (o ponto está 
 ```{r}
 #| label: ponto-no-poligono
 
-# Cada coordenada distinta é testada uma vez só: as inspeções do mesmo
-# endereço repetem a mesma coordenada
+# D8: acrescenta dentro_chicago, na_divisa e community_area. A regra da
+# divisa e as conferências do join estão na atribuir_area() (R/funcoes.R)
+inspecoes <- atribuir_area(inspecoes, areas)
+
+# Uma linha por coordenada distinta, com o resultado: as seções 1.3 e 7.1
+# medem as coordenadas de fora uma a uma
 coordenadas <- inspecoes %>%
   filter(!is.na(latitude), !is.na(longitude)) %>%
-  distinct(longitude, latitude)
+  distinct(longitude, latitude, dentro_chicago, na_divisa, community_area)
 
 pontos <- st_as_sf(coordenadas, coords = c("longitude", "latitude"), crs = 4326) %>%
   st_transform(3435)
-
-# Para cada ponto, as áreas que o contêm. st_intersects conta a divisa como
-# dentro; como as áreas estão em ordem de número, min() dá a de menor número
-contem   <- st_intersects(pontos, areas)
-primeira <- vapply(contem, function(i) if (length(i) == 0) NA_integer_ else min(i),
-                   integer(1))
-
-coordenadas <- coordenadas %>%
-  mutate(dentro_chicago = lengths(contem) > 0,
-         na_divisa      = lengths(contem) > 1,
-         community_area = areas$community_area[primeira])
-
-n_antes   <- nrow(inspecoes)
-inspecoes <- inspecoes %>% left_join(coordenadas, by = c("longitude", "latitude"))
-
-# D8: dentro_chicago é NA só sem coordenadas; community_area só existe dentro
-sem_coordenadas <- is.na(inspecoes$latitude) | is.na(inspecoes$longitude)
-stopifnot(
-  "o join das coordenadas mudou o número de linhas" = nrow(inspecoes) == n_antes,
-  "dentro_chicago NA fora do caso sem coordenadas"  =
-    identical(is.na(inspecoes$dentro_chicago), sem_coordenadas),
-  "community_area incoerente com dentro_chicago"    =
-    identical(!is.na(inspecoes$community_area), inspecoes$dentro_chicago %in% TRUE)
-)
 ```
 
 ## 1.3 Verificação 8: inspeções fora do polígono
